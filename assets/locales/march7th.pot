@@ -3123,8 +3123,8 @@ msgstr ""
 msgid "启用自动修改分辨率并关闭自动 HDR"
 msgstr ""
 
-#: app/setting_interface.py:2468
-msgid "通过软件启动游戏会自动修改 1920x1080 分辨率并关闭自动 HDR，不影响手动启动游戏（支持国服和国际服）"
+#: app/content/settings/game.py:95
+msgid "运行任务时尝试将游戏窗口调整至 1920×1080。小助手为任务启动游戏时关闭自动 HDR。"
 msgstr ""
 
 #: app/setting_interface.py:2473
@@ -12664,4 +12664,16 @@ msgstr ""
 
 #: app/content/account_model.py:253
 msgid "多账号轮流仅支持 Windows 上的「本地客户端」运行方式，当前按单账号运行"
+msgstr ""
+
+#: module/docs/catalog.py:19
+msgid "功能与设置详解"
+msgstr ""
+
+#: module/search/setting_text.py:228
+msgid "按界面位置查找每个页面和设置的说明。"
+msgstr ""
+
+#: module/search/setting_text.py:190 tasks/weekly/currency_wars_strategy.py:152
+msgid "那刻夏（A820）"
 msgstr ""

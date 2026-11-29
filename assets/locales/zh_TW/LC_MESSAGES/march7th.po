@@ -915,9 +915,9 @@ msgstr "ONNXRuntime（CPU）"
 msgid "启用自动修改分辨率并关闭自动 HDR"
 msgstr "啟用自動修改解析度並關閉自動 HDR"
 
-#: app/setting_interface.py:2468
-msgid "通过软件启动游戏会自动修改 1920x1080 分辨率并关闭自动 HDR，不影响手动启动游戏（支持国服和国际服）"
-msgstr "透過軟體啟動遊戲會自動修改 1920x1080 解析度並關閉自動 HDR，不影響手動啟動遊戲（支援陸服和國際服）"
+#: app/content/settings/game.py:95
+msgid "运行任务时尝试将游戏窗口调整至 1920×1080。小助手为任务启动游戏时关闭自动 HDR。"
+msgstr "執行任務時嘗試將遊戲視窗調整至 1920×1080。小助手為任務啟動遊戲時會關閉自動 HDR。"
 
 #: app/setting_interface.py:2473
 msgid "启用自动配置游戏路径"
@@ -12881,3 +12881,15 @@ msgstr "拖曳調整順序。一個帳號失敗後會記錄原因並繼續下一
 #: app/content/account_model.py:253
 msgid "多账号轮流仅支持 Windows 上的「本地客户端」运行方式，当前按单账号运行"
 msgstr "多帳號輪流僅支援 Windows 上的「本地客戶端」執行方式，目前按單帳號執行"
+
+#: module/docs/catalog.py:19
+msgid "功能与设置详解"
+msgstr "功能與設定詳解"
+
+#: module/search/setting_text.py:228
+msgid "按界面位置查找每个页面和设置的说明。"
+msgstr "按介面位置查詢每個頁面和設定的說明。"
+
+#: module/search/setting_text.py:190 tasks/weekly/currency_wars_strategy.py:152
+msgid "那刻夏（A820）"
+msgstr "那刻夏（A820）"

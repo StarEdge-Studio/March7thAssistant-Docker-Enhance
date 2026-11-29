@@ -955,11 +955,11 @@ msgstr "ONNXRuntime (CPU)"
 msgid "启用自动修改分辨率并关闭自动 HDR"
 msgstr "Auto Change Resolution & Disable Auto HDR"
 
-#: app/setting_interface.py:2468
-msgid "通过软件启动游戏会自动修改 1920x1080 分辨率并关闭自动 HDR，不影响手动启动游戏（支持国服和国际服）"
+#: app/content/settings/game.py:95
+msgid "运行任务时尝试将游戏窗口调整至 1920×1080。小助手为任务启动游戏时关闭自动 HDR。"
 msgstr ""
-"Auto set 1920x1080 & disable Auto HDR when launching via app. Doesn't affect"
-" manual launch (CN & Global supported)"
+"Try 1920×1080 for tasks. Disable Auto HDR when the assistant launches the "
+"game."
 
 #: app/setting_interface.py:2473
 msgid "启用自动配置游戏路径"
@@ -13503,3 +13503,15 @@ msgid "多账号轮流仅支持 Windows 上的「本地客户端」运行方式�
 msgstr ""
 "Rotation requires the \"Local client\" run mode on Windows. Runs use a "
 "single account here."
+
+#: module/docs/catalog.py:19
+msgid "功能与设置详解"
+msgstr "Features and Settings"
+
+#: module/search/setting_text.py:228
+msgid "按界面位置查找每个页面和设置的说明。"
+msgstr "Find notes on every page and setting, arranged as in the app."
+
+#: module/search/setting_text.py:190 tasks/weekly/currency_wars_strategy.py:152
+msgid "那刻夏（A820）"
+msgstr "Anaxa (A820)"

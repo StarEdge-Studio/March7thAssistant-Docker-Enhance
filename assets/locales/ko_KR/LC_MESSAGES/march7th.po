@@ -919,9 +919,9 @@ msgstr "ONNXRuntime (CPU)"
 msgid "启用自动修改分辨率并关闭自动 HDR"
 msgstr "자동 해상도 변경 및 자동 HDR 끄기 활성화"
 
-#: app/setting_interface.py:2468
-msgid "通过软件启动游戏会自动修改 1920x1080 分辨率并关闭自动 HDR，不影响手动启动游戏（支持国服和国际服）"
-msgstr "소프트웨어로 게임 시작 시 1920x1080 및 자동 HDR 끄기 적용. 수동 실행 시 영향 없음 (중국/글로벌 서버 지원)"
+#: app/content/settings/game.py:95
+msgid "运行任务时尝试将游戏窗口调整至 1920×1080。小助手为任务启动游戏时关闭自动 HDR。"
+msgstr "작업 실행 시 게임 창을 1920×1080으로 조정합니다. 어시스턴트가 게임을 시작할 때 자동 HDR을 끕니다."
 
 #: app/setting_interface.py:2473
 msgid "启用自动配置游戏路径"
@@ -13009,3 +13009,15 @@ msgstr ""
 #: app/content/account_model.py:253
 msgid "多账号轮流仅支持 Windows 上的「本地客户端」运行方式，当前按单账号运行"
 msgstr "순차 실행은 Windows의 \"로컬 클라이언트\" 실행 방식에서만 지원합니다. 현재는 단일 계정으로 실행합니다."
+
+#: module/docs/catalog.py:19
+msgid "功能与设置详解"
+msgstr "기능 및 설정 상세"
+
+#: module/search/setting_text.py:228
+msgid "按界面位置查找每个页面和设置的说明。"
+msgstr "화면 배치 순서대로 각 페이지와 설정의 설명을 찾을 수 있습니다."
+
+#: module/search/setting_text.py:190 tasks/weekly/currency_wars_strategy.py:152
+msgid "那刻夏（A820）"
+msgstr "아낙사 (A820)"
