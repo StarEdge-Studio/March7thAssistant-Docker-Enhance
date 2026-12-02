@@ -46,7 +46,7 @@ def runner():
                       and isinstance(node.test.left, ast.Name)
                       and node.test.left.id == "__name__")
     names = ("game", "cfg", "cloud_game", "telemetry", "time", "Daily", "reward",
-             "Power", "CurrencyWars", "DivergentUniverse", "Fight", "Universe",
+             "Power", "CurrencyWars", "DivergentUniverse", "UnknowableDomain", "Fight", "Universe",
              "screen_test", "character_export", "challenge", "Redemption", "adb_check",
              "first_run", "pause_ctl", "ensure_exclusive_run", "version",
              "recover_temporary_graphics", "restore_temporary_graphics", "log", "publish_status", "run_session", "notif",
@@ -198,7 +198,9 @@ PC_TASK_HANDLERS = {
     "currencywarsloop": "CurrencyWars.return_value.start",
     "currencywarstemp": "CurrencyWars.return_value.start",
     "divergentloop": "DivergentUniverse.return_value.start",
-    "divergenttemp": "DivergentUniverse.return_value.loop",
+    "divergenttemp": "DivergentUniverse.return_value.start",
+    "unknowable": "UnknowableDomain.return_value.start",
+    "unknowabletemp": "UnknowableDomain.return_value.start",
     "universe_gui": "Universe.gui",
     "fight_gui": "Fight.gui",
     "universe_update": "Universe.update",
@@ -214,6 +216,8 @@ PC_TASK_HANDLERS = {
 
 @pytest.mark.parametrize("action", [k for k in AVAILABLE_TASKS if k != "kitchen"])
 def test_pc_command_dispatches_to_expected_handler(runner, action):
+    if action in ("unknowable", "unknowabletemp") and sys.platform != "win32":
+        pytest.skip("不可知域只支持 Windows 本地客户端")
     handler = runner
     for attribute in PC_TASK_HANDLERS[action].split("."):
         handler = getattr(handler, attribute)
@@ -236,7 +240,7 @@ def test_pc_command_dispatches_to_expected_handler(runner, action):
         handler.assert_called_once_with("memoryofchaos" if action == "forgottenhall" else action)
     if action == "universe":
         handler.assert_called_once_with(category="universe")
-    if action == "currencywarstemp":
+    if action in ("currencywarstemp", "divergenttemp", "unknowabletemp"):
         handler.assert_called_once_with(resume=True)
     runner.publish_status.assert_not_called()
 
@@ -451,6 +455,64 @@ def run_currency_wars_cli(runner, action, *, screenshot=None):
         assert error.code == session.record["exit_code"]
     session.release_lock.assert_called_once()
     return session.record
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="不可知域只支持 Windows 本地客户端，其他系统在入口就判为不支持")
+@pytest.mark.parametrize("action", ["unknowable", "unknowabletemp"])
+@pytest.mark.parametrize("preserve", [False, True])
+@pytest.mark.parametrize("delivery_ok", [False, True])
+def test_unknowable_story_stops_cli_and_sends_one_short_notification(
+        runner, monkeypatch, tmp_path, action, preserve, delivery_ok):
+    from module.notification import results
+    from module.notification.notification import Notification, NotificationLevel
+    from tasks.weekly import unknowable as module, unknowable_ui as ui
+    from utils import paths
+
+    task_auto = SimpleNamespace(
+        screenshot=Image.new("RGB", (1920, 1080)), take_screenshot=MagicMock(),
+        press_key=MagicMock(), press_key_down=MagicMock(), press_mouse=MagicMock(),
+        click_element_with_pos=MagicMock(), input_handler=MagicMock())
+    monkeypatch.setattr(module, "auto", task_auto)
+    monkeypatch.setattr(module, "cfg", SimpleNamespace(get_value=lambda _key, default=None: default))
+    monkeypatch.setattr(module, "pause_ctl", MagicMock())
+    monkeypatch.setattr(module, "SessionContext", SimpleNamespace(from_environment=lambda: None))
+    monkeypatch.setattr(module, "publish_progress", MagicMock())
+    monkeypatch.setattr(module, "get_control_backend", lambda _cfg: "local")
+    monkeypatch.setattr(module, "get_ui_profile", lambda _cfg: SimpleNamespace(name="pc_1080"))
+    monkeypatch.setattr(paths, "error_screenshots_dir", lambda: tmp_path)
+    frame = ui.Frame(task_auto.screenshot, [ui.Label("混沌涟漪", (1192, 518))])
+    monkeypatch.setattr(ui.Frame, "read", lambda *args, **kwargs: frame)
+    task = module.UnknowableDomain(preserve_run=preserve)
+    task._restart = MagicMock()
+    factory = MagicMock(return_value=task)
+    factory.game_screen_ready = module.UnknowableDomain.game_screen_ready
+    runner.main.__globals__["UnknowableDomain"] = factory
+    runner.cfg.control_backend = "local"
+    runner.cfg.ui_profile = "pc_1080"
+    notification = Notification("三月七小助手", runner.log)
+    notification.level_filter = NotificationLevel.ERROR
+    channel = SimpleNamespace(send=MagicMock(return_value=delivery_ok), supports_image=False)
+    notification.notifiers = {"telegram": channel}
+    monkeypatch.setattr(results, "record", MagicMock())
+    runner.main.__globals__["notif"] = notification
+
+    record = run_currency_wars_cli(runner, action)
+
+    assert record["exit_code"] == EXIT_FAILED and record["status"] == "failed"
+    assert record["reason"] == "unknowable_story_required"
+    assert "尚未适配" in record["error"] and "自行完成" in record["error"]
+    assert "中途接管" in record["error"] and "未预期的问题" in record["error"]
+    channel.send.assert_called_once_with(notification.title, module.UnknowableStoryRequired.notification_message)
+    assert results.record.call_args.args[1].success == delivery_ok
+    assert task.completed == task.restarts == 0
+    task._restart.assert_not_called()
+    task_auto.click_element_with_pos.assert_not_called()
+    task_auto.press_key.assert_not_called()
+    task_auto.press_mouse.assert_not_called()
+    runner.game.stop.assert_not_called()
+    runner.game.after_finish_is_loop.assert_not_called()
+    runner.main.__globals__["pause_on_error"].assert_not_called()
+    runner.main.__globals__["save_error_screenshot"].assert_not_called()
 
 
 @pytest.mark.parametrize("error_type", [RunStopRequested, GameStartupUnavailable, RuntimeError])
@@ -907,14 +969,14 @@ def test_divergent_takeover_retains_browser_start_and_forced_window_switch(
     runner.cloud_game.start_game_process.side_effect = calls.start_browser
     runner.game.switch_to_game.side_effect = game.switch_to_game
     controller.switch_to_game.side_effect = calls.switch_window
-    runner.DivergentUniverse.return_value.loop.side_effect = calls.play
+    runner.DivergentUniverse.return_value.start.side_effect = calls.play
 
     record = run_currency_wars_cli(runner, "divergenttemp")
 
     assert record["exit_code"] == (EXIT_OK if browser_started else EXIT_FAILED)
     expected = [("start_browser", (), {})] if backend == "cloud" else []
     if browser_started:
-        expected += [("switch_window", (), {"force": True}), ("play", (), {})]
+        expected += [("switch_window", (), {"force": True}), ("play", (), {"resume": True})]
     assert calls.mock_calls == expected
     runner.game.prepare_local_takeover.assert_not_called()
     runner.game.connect_to_running_cloud_game.assert_not_called()

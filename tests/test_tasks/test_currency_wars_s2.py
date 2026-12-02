@@ -820,18 +820,79 @@ def test_default_deployment_uses_one_for_unreadable_cost_or_stars():
 
 @pytest.mark.parametrize("zone,y", (("front", ui.FRONT_Y), ("back", ui.BACK_Y), ("bench", ui.BENCH_Y)))
 @pytest.mark.parametrize("lift", (0, 12))
-def test_board_card_cost_reads_both_ends_of_the_bottom_edge(zone, y, lift):
+@pytest.mark.parametrize("brightness", (1.0, 1.1))
+def test_board_card_cost_reads_both_ends_of_the_bottom_edge(zone, y, lift, brightness):
     image = CANVAS.copy()
     draw = ImageDraw.Draw(image)
     colors = ((128, 131, 148), (44, 130, 121), (89, 112, 226), (143, 109, 248), (209, 170, 79))
     for index, color in enumerate(colors):
         x = 500 + index * 150
+        color = tuple(int(min(255, channel * brightness)) for channel in color)
         draw.rectangle((x - 41, y + 51 - lift, x + 41, y + 56 - lift), fill=color)
         draw.rectangle((x - 11, y + 41 - lift, x + 11, y + 55 - lift), fill=(255, 227, 145))
     frame = Frame(image, ())
     assert [frame.card_cost(policy.Slot(zone, i, (500 + i * 150, y), True))
             for i in range(len(colors))] == [1, 2, 3, 4, 5]
     assert frame.card_cost(policy.Slot(zone, 5, (1250, y), True)) is None
+
+
+@pytest.mark.parametrize(("incoming_cost", "outgoing_cost", "incoming_stars", "outgoing_stars", "replaces"), (
+    (3, None, 1, 1, False), (None, 2, 2, 1, False), (None, None, 2, 1, False),
+    (2, 2, 2, None, False), (2, 2, None, 1, False),
+    (2, 2, 2, 1, True), (3, 2, None, None, True),
+))
+def test_default_replacement_requires_confirmed_improvement(
+        incoming_cost, outgoing_cost, incoming_stars, outgoing_stars, replaces):
+    outgoing = slot("back", 3, replace(BAILU, cost=outgoing_cost, stars=outgoing_stars, equipment=0))
+    incoming = slot("bench", 3, replace(FILLER, cost=incoming_cost, stars=incoming_stars, equipment=0))
+    team = board(slot("front", 0, replace(CORE, equipment=1)), outgoing, incoming,
+                 used=2, capacity=2)
+    assert policy.default_deployment(team, {}, set()) == ((incoming, outgoing) if replaces else None)
+
+
+@pytest.mark.parametrize(("left", "right"), (
+    ((255, 255, 255), (255, 255, 255)),
+    ((116, 111, 237), (116, 111, 237)),  # 蓝、紫两档之间，不能确认费用。
+    ((89, 112, 226), (143, 109, 248)),
+))
+def test_board_card_cost_rejects_unrelated_or_inconsistent_edges(left, right):
+    image = CANVAS.copy()
+    draw = ImageDraw.Draw(image)
+    x, y = ui.BENCH_POINTS[3]
+    draw.rectangle((x - 40, y + 51, x - 24, y + 56), fill=left)
+    draw.rectangle((x + 23, y + 51, x + 38, y + 56), fill=right)
+    assert Frame(image, ()).card_cost(policy.Slot("bench", 3, (x, y), True)) is None
+
+
+@pytest.mark.parametrize(("incoming_stars", "outgoing_stars", "replaces"), (
+    (2, 1, True), (2, None, False), (None, 1, False),
+))
+def test_default_same_copy_upgrade_uses_confirmed_stars_without_requiring_cost(
+        incoming_stars, outgoing_stars, replaces):
+    outgoing = slot("back", 0, replace(BAILU, stars=outgoing_stars, equipment=0))
+    incoming = slot("bench", 0, replace(BAILU, stars=incoming_stars, equipment=0))
+    team = board(slot("front", 0, replace(CORE, equipment=1)), outgoing, incoming, used=2, capacity=2)
+    assert policy.default_deployment(team, {incoming: outgoing}, set()) == ((incoming, outgoing) if replaces else None)
+
+
+@pytest.mark.parametrize(("incoming_cost", "outgoing_cost", "incoming_stars", "outgoing_stars", "same_copy", "surplus"), (
+    (3, None, 1, 1, False, False), (None, 2, 2, 1, False, False),
+    (2, 2, 2, None, False, False), (None, None, None, 1, True, False),
+    (2, 3, 1, 1, False, True), (None, None, 1, 2, True, True),
+))
+def test_default_surplus_keeps_unconfirmed_replacements_at_full_capacity(
+        incoming_cost, outgoing_cost, incoming_stars, outgoing_stars, same_copy, surplus):
+    field = (*[slot("front", i, replace(CORE, equipment=1)) for i in range(4)],
+             *[slot("back", i, replace(BAILU, equipment=1)) for i in range(5)])
+    outgoing = slot("back", 5, replace(BAILU, cost=outgoing_cost, stars=outgoing_stars, equipment=0))
+    incoming = slot("bench", 0, replace(BAILU if same_copy else FILLER,
+                                        cost=incoming_cost, stars=incoming_stars, equipment=0))
+    team = board(*field, outgoing, incoming, used=10, capacity=10)
+    copies = {incoming: outgoing} if same_copy else {}
+    assert policy.default_deployment(team, copies, set()) is None
+    assert policy.default_surplus(team, copies) == ((incoming,) if surplus else ())
+    # 真正需要腾备战位时仍沿用原来的候补降级顺序，不堵住奖励派发。
+    assert policy.default_surplus(team, copies, make_space=True) == (incoming,)
 
 
 @pytest.mark.parametrize("used,limit", ((9, 8), (9, 9)))
@@ -1045,7 +1106,7 @@ def test_default_deployment_keeps_a_skip_when_input_was_sent_without_receipt(mon
 @pytest.mark.parametrize("restore_sent", (False, True))
 def test_default_replacement_rechecks_a_parked_front_after_zero_input_restore(monkeypatch, world, restore_sent):
     world.war.default_strategy = True
-    outgoing = slot("front", 0, replace(FILLER, back=False, equipment=0))
+    outgoing = slot("front", 0, replace(FILLER, back=False, cost=1, equipment=0))
     incoming = slot("bench", 0, replace(CORE, cost=4))
     spare = slot("bench", 1)
     original = board(outgoing, incoming, spare, stage="1-1", used=1, capacity=1)
@@ -4035,7 +4096,7 @@ def fuel_ticket_reward(monkeypatch, world):
             from tasks.daily import daily
             monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
             monkeypatch.setattr(daily.plan, "select_steps", lambda order, cfg, actions, **kwargs: [
-                ("货币战争", actions["currencywars"]),
+                ("货币战争积分奖励", actions["weekly_currencywars"]),
                 ("后续任务", lambda: scene.following.append(True)),
             ])
             return daily.Daily.start()
@@ -4297,7 +4358,7 @@ def test_full_run_uses_existing_currency_wars_weekly_timestamp(monkeypatch, worl
     monkeypatch.setattr(daily.Date, "is_next_mon_x_am", due)
     monkeypatch.setattr(daily, "run_steps", lambda steps: [name for name, _ in steps])
 
-    assert ("货币战争" in daily.Daily.start()) is after_reset
+    assert ("货币战争积分奖励" in daily.Daily.start()) is after_reset
     due.assert_called_once_with(cfg.currencywars_timestamp, cfg.refresh_hour)
 
 
@@ -5334,6 +5395,163 @@ def test_dreamscape_dance_replays_three_candidates_and_preserves_current_selecti
     world.auto.press_key.assert_not_called()
 
 
+@pytest.mark.parametrize("entry", ("single", "loop", "takeover", "full_run"))
+@pytest.mark.parametrize("ocr_seconds", (0.2, 2.25))
+@pytest.mark.parametrize("missed_card", (1, 2))
+def test_dreamscape_dance_recovers_a_card_click_that_did_not_select(monkeypatch, world, entry, ocr_seconds,
+                                                                 missed_card):
+    _, left, right = DANCE_CARD_POINTS
+    confirm, settlement = DANCE_CONFIRM_POINT, (960, 899)
+
+    def dialog(*chosen):
+        frame = dance_dialog(*chosen, enabled=len(chosen) == 2)
+        # 与 #1504 的双卡布局一致，仍经由真实的页面、卡位和选中标记识别。
+        return Frame(frame.image, tuple(label for label in frame.labels
+                                       if label.text != "白露" and label.point != (699, 412)))
+
+    initial = dialog()
+    lobby = Frame(CANVAS, home().labels + labels(("入画奇航", 160, 110)))
+    modes = Frame(CANVAS, mode(("进入超频博弈", 1638, 960)).labels + labels(("入画奇航", 160, 110)))
+    ranks = Frame(CANVAS, labels(("入画奇航", 160, 110), ("超频博弈", 154, 884), ("1", 545, 963),
+                                 ("开始对局", 1680, 965)))
+    won = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", *settlement))
+    chosen, missed = set(), False
+    world.cfg.currencywars_type = "overclock"
+    world.cfg.currencywars_rank_difficulty = "current"
+    world.cfg.currencywars_strategy = "default"
+    monkeypatch.setattr(task.screen, "change_to", Mock(side_effect=AssertionError("离线模拟不应导航真实游戏")))
+
+    def click(state, point):
+        nonlocal missed
+        if point in (left, right):
+            # 所有选卡都必须仍未选中，重复点击已选卡会取消选择。
+            assert point not in chosen
+            if point == (left, right)[missed_card - 1] and not missed:
+                missed = True
+                return
+            chosen.add(point)
+            state.frame = dialog(*chosen)
+        elif point == confirm:
+            assert chosen == {left, right}
+            state.frame = won
+        elif point == settlement:
+            state.frame = lobby
+        else:
+            state.frame = {(1600, 972): modes, (1638, 960): ranks, (1680, 965): initial}[point]
+            if state.frame is initial:
+                chosen.clear()
+                missed = False
+
+    state = replay_dreamscape_dance(monkeypatch, world, initial if entry == "takeover" else lobby, click,
+                                    ocr_seconds=ocr_seconds)
+    monkeypatch.setattr(world.war, "_check_weekly_reward", lambda f: (
+        f, (18000 if world.war.result else 15000, 18000), False))
+    if entry == "full_run":
+        from tasks.daily import daily
+
+        world.cfg.currencywars_enable = True
+        monkeypatch.setattr(daily, "cfg", world.cfg)
+        monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
+        monkeypatch.setattr(daily.Date, "is_next_mon_x_am", lambda *args: True)
+        assert daily.Daily.start(only="weekly_currencywars")
+    else:
+        for _ in range(2 if entry == "loop" else 1):
+            assert world.war.start(resume=entry == "takeover", loop=entry == "loop")
+
+    selected = [left, left, right] if missed_card == 1 else [left, right, right]
+    rounds = 2 if entry == "loop" else 1
+    assert [point for point in state.clicks if point in (left, right, confirm)] == [*selected, confirm] * rounds
+    assert state.frame is lobby and world.war.result is True
+    world.auto.press_key.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ("late_receipt", "ocr", "screenshot", "input_receipt", "marker_changed", "candidate_shift",
+                                   "transition", "stop_on_retry", "task_limit_on_retry", "popup_limit_on_retry"))
+def test_dreamscape_dance_rechecks_receipts_and_limits_before_retrying(monkeypatch, world, fault):
+    _, anaxa, sparkle = DANCE_CARD_POINTS
+    initial = dance_dialog()
+    won = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", 960, 899))
+    chosen = set()
+    interrupted = False
+    shifted = False
+
+    def capture(state):
+        nonlocal interrupted
+        if fault == "screenshot" and state.clicks and not interrupted:
+            interrupted = True
+            return False
+
+    def click(state, point):
+        nonlocal shifted
+        point = anaxa if point == (anaxa[0] + 9, 355) else point
+        if point in (anaxa, sparkle):
+            assert point not in chosen
+            if fault.endswith("on_retry"):
+                return  # 输入已派发，但游戏未选中，随后会走到实际重试输入层。
+            if fault == "candidate_shift" and not shifted:
+                shifted = True
+                state.frame = Frame(initial.image, tuple(label for label in initial.labels if label.text != "那刻夏"))
+                return
+            chosen.add(point)
+            state.frame = dance_dialog(*chosen, enabled=len(chosen) == 2)
+            if point == anaxa:
+                if fault == "late_receipt":
+                    state.pending[:] = [initial] * 3
+                elif fault == "marker_changed":
+                    # 已选标记暂时不满足 OCR/黄色阈值，变化的标记图像仍须阻止重选。
+                    image = initial.image.copy()
+                    ImageDraw.Draw(image).rectangle((anaxa[0] - 75, 184, anaxa[0] - 29, 207), fill=(150, 120, 180))
+                    state.frame = Frame(image, initial.labels)
+                elif fault == "input_receipt":
+                    raise RuntimeError("输入回执短暂丢失")
+        elif point == DANCE_CONFIRM_POINT:
+            state.frame = won
+            if fault == "transition":
+                state.pending[:] = [page(Page.UNKNOWN)] * 2
+        else:
+            assert point == (960, 899)
+            state.frame = Frame(CANVAS, home().labels + labels(("入画奇航", 160, 110)))
+
+    state = replay_dreamscape_dance(monkeypatch, world, initial, click, before_capture=capture)
+    if fault == "ocr":
+        original_ocr = world.auto.perform_ocr.side_effect
+
+        def ocr(**kwargs):
+            nonlocal interrupted
+            if state.clicks and not interrupted:
+                interrupted = True
+                raise RuntimeError("OCR 短暂失败")
+            original_ocr(**kwargs)
+
+        world.auto.perform_ocr.side_effect = ocr
+
+    if fault.endswith("on_retry"):
+        original_mapping = world.auto.find_element.side_effect
+
+        def map_before_retry(*args, **kwargs):
+            point = original_mapping(*args, **kwargs)
+            if state.clicks:
+                if fault == "stop_on_retry":
+                    task.pause_ctl.checkpoint.side_effect = RunStopRequested
+                elif fault == "task_limit_on_retry":
+                    world.now[0] = world.war.deadline
+                else:
+                    world.now[0] += task.DANCE_SECONDS
+            return point
+
+        world.auto.find_element.side_effect = map_before_retry
+        error = {"stop_on_retry": RunStopRequested, "task_limit_on_retry": task.CurrencyWarsBudgetExceeded,
+                 "popup_limit_on_retry": task.CurrencyWarsUnavailable}[fault]
+        with pytest.raises(error):
+            world.war.start(resume=True)
+        assert state.clicks == [anaxa]
+    else:
+        assert world.war.start(resume=True)
+        expected = [anaxa, (anaxa[0] + 9, 355), sparkle] if fault == "candidate_shift" else [anaxa, sparkle]
+        assert state.clicks == [*expected, DANCE_CONFIRM_POINT, (960, 899)]
+    world.auto.press_key.assert_not_called()
+
+
 @pytest.mark.parametrize(("fault", "diagnosis"), (
     ("no_candidates", "未确认两个共舞候选卡位"),
     ("wrong_stage", "选卡未派发"),
@@ -5393,7 +5611,8 @@ def test_dreamscape_dance_reports_the_blocked_phase_and_sends_no_background_inpu
     error = {"task_limit": task.CurrencyWarsBudgetExceeded, "stop": RunStopRequested}.get(fault, task.CurrencyWarsUnavailable)
     with pytest.raises(error, match=diagnosis) as failure:
         world.war.start(resume=True)
-    expected = {"missing_receipt": [anaxa, sparkle], "gray_confirm": [anaxa, sparkle], "stuck_confirm": [confirm],
+    expected = {"missing_receipt": [anaxa] * 3 + [sparkle] * 3,
+                "gray_confirm": [anaxa, sparkle], "stuck_confirm": [confirm],
                 "popup_limit": [anaxa], "task_limit": [anaxa], "stop": [anaxa]}.get(fault, [])
     assert state.clicks == expected
     if error == task.CurrencyWarsUnavailable:
@@ -12199,3 +12418,210 @@ def test_a820_supply_recovery_waits_with_a_bound_when_cards_cannot_be_verified(m
         world.war._choose(initial)
     assert not state.clicks and not state.keys
     assert world.now[0] < 13
+
+
+def default_swap_frame(cards, *, fault="none", changed=False, stage="3-5"):
+    """按 #1494 的后台第 4 格、备战第 4/5 格生成棋盘，费用和肖像走实际图像识别。"""
+    layout = tuple(policy.Slot(zone, i, (x, y), (x, y) in cards)
+                   for zone, y, xs in (("front", ui.FRONT_Y, ui.FRONT_X),
+                                       ("back", ui.BACK_Y, (605, 747, 889, 1031, 1173, 1315)),
+                                       ("bench", ui.BENCH_Y, tuple(x for x, _ in ui.BENCH_POINTS)))
+                   for i, x in enumerate(xs))
+    seeds = {"云璃": 1494, "遐蝶": 1495, "reserve": 1496, "protected": 1497, "新角色": 1498}
+    image = portraits(*((s.point, seeds[cards[s.point]]) for s in layout if s.occupied))
+    draw = ImageDraw.Draw(image)
+    for s in layout:
+        name = cards.get(s.point)
+        if name not in ("云璃", "遐蝶", "新角色"):
+            continue
+        cost = {"云璃": 2, "遐蝶": 3, "新角色": 4}[name]
+        if s.zone != "bench":
+            if fault in ("missing_cost", "full_capacity") or changed and fault == "landing_cost":
+                continue
+            if changed and fault == "wrong_cost":
+                cost = 1
+        color = ui.CARD_COST_PALETTE[cost - 1]
+        if fault == "brightness":
+            # Issue 附件中的蓝色费用条为 (98, 122, 246)，与基准的距离为 39。
+            color = (98, 122, 246) if cost == 3 else (49, 142, 131)
+        x, y = s.point
+        draw.rectangle((x - 40, y + 51, x + 38, y + 56), fill=tuple(int(c) for c in color))
+    frame = board_screen(image, layout, ("出战", 1818, 750), stage=stage, gold=0)
+    frame.capacity = frame.capacity[0], 10 if fault == "full_capacity" else 9
+    frame.card_role = lambda s: (False, False) if cards.get(s.point) == "reserve" else (True, True)
+    frame.card_equipment = lambda s: int(cards.get(s.point) == "protected")
+    frame.cards = cards
+    return frame
+
+
+@pytest.mark.parametrize("entry", ("single", "loop", "takeover", "full_run"))
+@pytest.mark.parametrize("fault", (
+    "brightness", "missing_cost", "full_capacity", "landing_cost", "wrong_cost", "late", "transition",
+    "screenshot", "ocr", "retry", "no_receipt", "deadline", "stop", "unavailable",
+))
+def test_default_swap_converges_through_task_entries(monkeypatch, world, entry, fault):
+    world.cfg.currencywars_strategy = policy.DEFAULT_STRATEGY
+    world.cfg.currencywars_rank_difficulty = "lowest"
+    world.cfg.currencywars_time_limit = 1
+    front = {(x, ui.FRONT_Y): "protected" for x in ui.FRONT_X}
+    rear = {(x, ui.BACK_Y): "protected" for x in (605, 747, 889, 1173)}
+    outgoing, incoming, spare = (1031, ui.BACK_Y), ui.BENCH_POINTS[3], ui.BENCH_POINTS[4]
+    cards = front | rear | {outgoing: "云璃", incoming: "遐蝶"}
+    if fault == "full_capacity":
+        cards[1315, ui.BACK_Y] = "protected"
+    cards.update({ui.BENCH_POINTS[i]: "reserve" for i in (0, 1, 2, 5)})
+    before = default_swap_frame(cards, fault=fault)
+    lobby, menu, ranks = home(), mode(("进入标准博弈", 1692, 961)), rank()
+    settlement = (960, 899)
+    won = page(Page.MATCH_RESULT, ("对局胜利", 960, 233), ("返回货币战争", *settlement))
+    routes = {(lobby, (1600, 972)): menu, (menu, (1692, 961)): ranks,
+              (ranks, (1680, 965)): before, (won, settlement): lobby}
+    state = SimpleNamespace(frame=before if entry == "takeover" else lobby, clicks=[], drags=[],
+                            pending=None, failures=0, changed=False, fought=None)
+
+    def screenshot():
+        if state.pending is not None and world.now[0] >= state.pending[0]:
+            _, state.frame = state.pending
+            state.pending = None
+        if state.drags and fault == "unavailable":
+            return False
+        if state.drags and fault == "screenshot" and not state.failures:
+            state.failures += 1
+            return False
+        return True
+
+    def ocr(**_):
+        if state.drags and fault == "ocr" and not state.failures:
+            state.failures += 1
+            raise RuntimeError("拖动后 OCR 暂时失败")
+
+    def click(point, **_):
+        current = state.frame
+        state.clicks.append((current.page, point))
+        if current.page == Page.BOARD and point == (1818, 750):
+            state.fought = current
+            state.frame = won
+        else:
+            state.frame = routes[current, point]
+        return True
+
+    def drag(start, end, **_):
+        source, target = (tuple(round(v * scale) for v, scale in zip(p, (1920, 1080))) for p in (start, end))
+        current = state.frame
+        actor = current.cards[source]
+        state.drags.append((actor, source, target))
+        if fault == "no_receipt" or fault == "retry" and len(state.drags) == 1:
+            return True
+        updated = current.cards.copy()
+        assert target not in updated
+        updated[target] = updated.pop(source)
+        state.changed |= source[1] == ui.BENCH_Y
+        after = default_swap_frame(updated, fault=fault, changed=state.changed)
+        if len(state.drags) == 1 and fault in ("late", "transition"):
+            state.pending = world.now[0] + 0.7, after
+            if fault == "transition":
+                state.frame = page(Page.UNKNOWN)
+        else:
+            state.frame = after
+        if len(state.drags) == 1 and fault == "deadline":
+            world.now[0] = world.war.deadline
+        if len(state.drags) == 1 and fault == "stop":
+            task.pause_ctl.checkpoint.side_effect = RunStopRequested()
+        return True
+
+    world.auto.take_screenshot.side_effect = screenshot
+    world.auto.perform_ocr.side_effect = ocr
+    world.auto.click_element_with_pos.side_effect = click
+    world.auto.drag_mouse.side_effect = drag
+    monkeypatch.setattr(Frame, "from_ocr", lambda *_: state.frame)
+    monkeypatch.setattr(world.war, "_gather", lambda f: f)
+    monkeypatch.setattr(world.war, "_equip", lambda f, _: f)
+    monkeypatch.setattr(world.war, "get_reward", lambda f: (f, (18000 if world.war.result else 0, 18000), False))
+
+    if entry == "full_run":
+        from tasks.daily import daily
+
+        monkeypatch.setattr(daily, "CurrencyWars", lambda: world.war)
+        run = daily.Daily._run_currency_wars
+    else:
+        run = lambda: world.war.start(resume=entry == "takeover", loop=entry == "loop")
+    terminal = {"deadline": task.CurrencyWarsBudgetExceeded, "stop": RunStopRequested,
+                "unavailable": task.CurrencyWarsUnavailable}
+    if fault in terminal:
+        with pytest.raises(terminal[fault]):
+            run()
+        assert state.drags == [("云璃", outgoing, spare)]
+        assert state.fought is None and world.war.result is None
+    else:
+        assert run() and world.war.result is True
+        expected = [] if fault in ("missing_cost", "full_capacity") else [("云璃", outgoing, spare), ("遐蝶", incoming, outgoing)]
+        if fault == "retry":
+            expected.insert(0, ("云璃", outgoing, spare))
+        elif fault == "no_receipt":
+            expected = [("云璃", outgoing, spare)] * 2
+        assert state.drags == expected
+        assert state.fought is not None and state.frame is lobby
+        assert state.fought.cards[outgoing] == ("云璃" if fault in ("missing_cost", "full_capacity", "no_receipt") else "遐蝶")
+        assert state.clicks[-2:] == [(Page.BOARD, (1818, 750)), (Page.MATCH_RESULT, settlement)]
+        assert world.now[0] < 60
+    assert world.war.deadline is None
+    world.auto.press_key.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ("unchanged", "brighter", "vacancy", "new_card", "upgrade", "next_stage", "new_match"))
+def test_default_swap_history_preserves_new_deployments(monkeypatch, world, change):
+    world.war.default_strategy = True
+    outgoing, incoming, spare = (1031, ui.BACK_Y), ui.BENCH_POINTS[3], ui.BENCH_POINTS[4]
+    cards = {(x, ui.FRONT_Y): "protected" for x in ui.FRONT_X}
+    cards.update({(x, ui.BACK_Y): "protected" for x in (605, 747, 889, 1173)})
+    cards.update({outgoing: "云璃", incoming: "遐蝶"})
+    cards.update({ui.BENCH_POINTS[i]: "reserve" for i in (0, 1, 2, 5)})
+    stage, upgraded, drags = ["3-5"], [False], []
+
+    def screen(taken):
+        frame = default_swap_frame(taken, fault="wrong_cost", changed=bool(drags), stage=stage[0])
+        frame.card_stars = lambda s, **_: 2 if upgraded[0] and taken.get(s.point) == "云璃" else 1
+        return frame
+
+    before = screen(cards)
+    state = drive(monkeypatch, world, before)
+
+    def drag(start, end, **_):
+        source, target = (tuple(round(v * scale) for v, scale in zip(p, (1920, 1080))) for p in (start, end))
+        taken = state.frame.cards.copy()
+        name = taken.pop(source)
+        assert target not in taken
+        taken[target] = name
+        drags.append((name, source, target))
+        state.frame = screen(taken)
+        return True
+
+    world.auto.drag_mouse.side_effect = drag
+    world.war._prepare_default_team(before)
+    assert drags == [("云璃", outgoing, spare), ("遐蝶", incoming, outgoing)]
+    taken = state.frame.cards.copy()
+    if change == "vacancy":
+        taken.pop(outgoing)
+    elif change == "new_card":
+        taken[spare] = "新角色"
+    elif change == "upgrade":
+        upgraded[0] = True
+    elif change == "next_stage":
+        stage[0] = "3-6"
+    elif change == "new_match":
+        world.war._reset_match_state()
+    state.frame = screen(taken)
+    if change == "brighter":
+        x, y = spare
+        image = state.frame.image.copy()
+        mark = np.asarray(image.crop((x - 30, y - 31, x + 30, y + 30))).astype(np.int16)
+        image.paste(Image.fromarray(np.clip(mark + 30, 0, 255).astype(np.uint8)), (x - 30, y - 31))
+        state.frame.image = image
+
+    world.war._prepare_default_team(state.frame)
+    expected_count = 2 if change in ("unchanged", "brighter") else 3 if change == "vacancy" else 4
+    assert len(drags) == expected_count
+    expected_name = ("遐蝶" if change in ("unchanged", "brighter") else
+                     "新角色" if change == "new_card" else "云璃")
+    assert state.frame.cards[outgoing] == expected_name
+    assert not state.clicks and not state.keys

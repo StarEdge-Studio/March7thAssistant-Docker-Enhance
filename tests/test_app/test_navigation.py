@@ -139,6 +139,9 @@ def test_new_window_protocol_for_all_targets(monkeypatch):
         elif page.kind == "task":
             assert navigate(window, "task:" + page.id)
             window.taskInterface.showTask.assert_called_with(page.id)
+        elif page.kind == "special":
+            assert navigate(window, "special:" + page.id)
+            window.specialInterface.showTask.assert_called_with(page.id)
     for key, (_, attr, _) in TOP_PAGES.items():
         assert navigate(window, "page:" + key)
         window.switchTo.assert_called_with(getattr(window, attr))
@@ -192,6 +195,9 @@ def test_every_settings_link_respects_visibility_and_highlights(host, qtbot):
             elif item.page in host.settingInterface.pages:
                 page = host.settingInterface.pages[item.page]
                 target = page.target(item)
+            elif item.page in host.specialInterface.pages:
+                page = host.specialInterface.pages[item.page]
+                target = host.specialInterface._target(page, item)
             else:
                 page = host.taskInterface.pages[item.page]
                 target = host.taskInterface._target(page, item)

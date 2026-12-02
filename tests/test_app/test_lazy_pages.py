@@ -13,7 +13,7 @@ def test_startup_builds_only_overview(window):
     """启动后不为用户看不到的页面付构建成本。"""
     assert window.homeInterface is not None
     built = set(window._pages)
-    for name in ("taskInterface", "settingInterface", "warpInterface", "toolsInterface",
+    for name in ("taskInterface", "specialInterface", "settingInterface", "warpInterface", "toolsInterface",
                  "workflowInterface", "helpInterface"):
         assert name not in built, f"{name} 不应该在启动时构建"
         # 占位页占住堆栈与导航位置，导航项已经存在。
@@ -25,7 +25,7 @@ def test_navigation_builds_page_in_place(window):
     """点开页面后真实控件顶替占位页，堆栈数量与导航高亮都不变。"""
     window.stackedWidget.setAnimationEnabled(False)
     count = window.stackedWidget.count()
-    assert count == 9
+    assert count == 10
 
     task = window.taskInterface
     assert window._pages["taskInterface"] is task
@@ -116,7 +116,7 @@ def test_startup_schedules_remembered_autoplot(window, monkeypatch, qtbot):
     ('external', 'power', False), ('manual', 'main', False),
     ('full', 'main', False), ('overview', 'power', False), ('shortcut', 'daily', False),
     ('tools', 'screen_test', False), ('tools', 'character_export', False),
-    ('tools', 'kitchen', False), ('tools', 'redemption', False),
+    ('tools', 'redemption', False), ('special', 'kitchen', False),
     pytest.param('tools', 'mobileui_update', False,
                  marks=pytest.mark.skipif(sys.platform != 'win32', reason='触屏模式入口仅支持 Windows')),
     ('notify', 'notify', False),
@@ -149,6 +149,8 @@ def test_task_launch_signal_reaches_process_with_metadata(window, monkeypatch, q
         assert window.homeInterface.model.launch_shortcut(task_id)
     elif source == 'notify':
         window.settingInterface.pages['notify'].host.testNotifyCard.button.click()
+    elif source == 'special':
+        window.specialInterface.pages[task_id].header.runButton.click()
     elif source == 'tools':
         if task_id == 'redemption':
             from app.card.messagebox_custom import MessageBoxEditCode
@@ -161,8 +163,7 @@ def test_task_launch_signal_reaches_process_with_metadata(window, monkeypatch, q
                               genshin_starRail_fps_unlocker_path=str(tmp_path / 'missing-unlocker'))
         page = window.toolsInterface
         card = {'screen_test': page.screenTestCard, 'character_export': page.characterExportCard,
-                'kitchen': page.kitchenCard, 'redemption': page.redemptionCodeCard,
-                'mobileui_update': page.cloudTouchCard}[task_id]
+                'redemption': page.redemptionCodeCard, 'mobileui_update': page.cloudTouchCard}[task_id]
         card.button.click()
 
     startup = source in ('startup', 'external')

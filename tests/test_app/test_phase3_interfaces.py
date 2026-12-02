@@ -23,6 +23,41 @@ def editable(window, monkeypatch):
     return window
 
 
+def test_long_card_titles_and_sliders_give_way_on_narrow_pages(window):
+    """窄窗口下卡片标题和页面副标题放不下时省略（全文在提示里）；滑块平时 268 宽，页面窄时最窄缩到 140。"""
+    window.stackedWidget.setAnimationEnabled(False)
+    window.taskInterface.showTask("assets")
+    title = window.taskInterface.pages["assets"].host.emberSpecialPassEnableCard.titleLabel
+    assert title.property("m7aElide") and title.minimumWidth() == 1
+    assert window.taskInterface.subtitleLabel.property("m7aElide")
+    assert window.navigate("special:unknowable")
+    slider = window.specialInterface.pages["unknowable"].host.unknowableDifficultyCard.slider
+    assert slider.minimumWidth() == 140 and slider.sizeHint().width() >= 268
+
+
+def test_task_headers_switch_by_page_width_in_english(window, qtbot):
+    """英文的标题、状态和进度行比中文长。页头按页面视口的宽度换排版，宽版需要的宽度也要算上进度行，
+    否则按钮放在右边放不下时，滚动区会把页面撑出视口，右边被裁掉。"""
+    window.stackedWidget.setAnimationEnabled(False)
+    window.resize(1100, 760)
+    switch_language(qtbot, window, "en_US")
+    try:
+        window.openPage("taskInterface")
+        tasks = window.taskInterface
+        for task_id in list(tasks.pages):
+            tasks.showTask(task_id)
+            QApplication.processEvents()
+            page = tasks.pages[task_id]
+            header, room = page.header, page.viewport().width() - 12
+            assert header._narrow or room >= header._wideWidth(), task_id
+            header.fitWidth(10000)
+            assert not header._narrow and header.minimumSizeHint().width() <= header._wideWidth(), task_id
+            header.fitWidth(room)
+            assert header._narrow == (room < header._wideWidth()), task_id
+    finally:
+        switch_language(qtbot, window, "zh_CN")
+
+
 def test_search_shortcut_sidebar_keyboard_filters_and_empty_state(window, qtbot):
     window.stackedWidget.setAnimationEnabled(False)
     QApplication.setActiveWindow(window)
