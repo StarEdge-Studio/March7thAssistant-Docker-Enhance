@@ -2,7 +2,6 @@ package top.m7a.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -50,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import top.m7a.GameClient
 import top.m7a.LogCategory
 import top.m7a.LogEntry
 import top.m7a.LogLevel
@@ -72,7 +71,7 @@ internal fun LogsScreen(state: TaskState, logs: List<LogEntry>, actions: AppActi
     var section by rememberSaveable { mutableStateOf(LogsSection.LOG) }
     var helpTarget by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.evernightBackground(), verticalAlignment = Alignment.CenterVertically) {
             ScreenTitle(tr(R.string.logs_title), Modifier.weight(1f))
             OutlinedButton(actions.exportLog, Modifier.heightIn(min = 44.dp), enabled = logs.isNotEmpty()) {
                 Icon(M7Icons.Download, null, Modifier.size(18.dp))
@@ -94,7 +93,7 @@ internal fun LogsScreen(state: TaskState, logs: List<LogEntry>, actions: AppActi
                 helpTarget = state.errorCode
                 section = LogsSection.HELP
             }
-            LogsSection.HELP -> HelpList(state.errorCode, helpTarget, state.shizukuAndroid17Warning)
+            LogsSection.HELP -> HelpList(state.errorCode, helpTarget, state.shizukuAndroid17Warning, state.config.gameClient)
         }
     }
 }
@@ -165,7 +164,7 @@ private fun LogList(state: TaskState, logs: List<LogEntry>, onHelp: () -> Unit) 
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Image(painterResource(R.drawable.chibi_ok), null, Modifier.width(150.dp))
+                    MascotImage(R.drawable.chibi_ok, themeArt(R.drawable.chibi_ok), null, Modifier.width(150.dp))
                     Spacer(Modifier.height(12.dp))
                     Text(
                         tr(if (logs.isEmpty()) R.string.logs_empty else R.string.logs_no_match),
@@ -314,7 +313,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit, modifier: Mod
 }
 
 @Composable
-private fun HelpList(current: String?, target: String?, shizukuAndroid17Warning: Boolean) {
+private fun HelpList(current: String?, target: String?, shizukuAndroid17Warning: Boolean, client: GameClient) {
     val currentTitle = errorInfo(current)?.title
     val targetTitle = errorInfo(target)?.title
     // 共用同一条说明的错误码只列一次，也按说明匹配跳转目标。
@@ -337,7 +336,7 @@ private fun HelpList(current: String?, target: String?, shizukuAndroid17Warning:
             BodyText(tr(R.string.help_intro), Modifier.padding(horizontal = 4.dp))
         }
         items(codes, key = { it }) { code ->
-            val info = errorInfo(code, shizukuAndroid17Warning = shizukuAndroid17Warning) ?: return@items
+            val info = errorInfo(code, shizukuAndroid17Warning = shizukuAndroid17Warning, client = client) ?: return@items
             val active = currentTitle == info.title
             var open by rememberSaveable { mutableStateOf(active || targetTitle == info.title) }
             PanelCard(onClick = { open = !open }, padding = PaddingValues(16.dp)) {
