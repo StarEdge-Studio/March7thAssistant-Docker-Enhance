@@ -28,6 +28,7 @@ from module.logger import log
 from tasks.daily.redemption import Redemption
 from tasks.touch import power, rewards
 from utils.color import green, red, yellow
+from tests.touch_screen import install_touch_screen
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -248,6 +249,7 @@ def device(monkeypatch, entry):
     monkeypatch.setattr(module.game.adb_transport, "check_service_hello", Mock())
     monkeypatch.setenv("MARCH7TH_NON_INTERACTIVE", "1")
     monkeypatch.chdir(ROOT)
+    install_touch_screen(monkeypatch)
     return values
 
 
@@ -354,7 +356,14 @@ def test_app_startup_recovers_only_after_confirmed_task_loss(entry, device, monk
     monkeypatch.setattr(entry, "time", SimpleNamespace(monotonic=clock.monotonic, time=lambda: now))
     monkeypatch.setattr(adb_ready, "wait_for_game", wait_for_game_frames)
     monkeypatch.setattr(adb_ready, "_load_template", lambda name: name)
-    monkeypatch.setattr(adb_ready, "_match", lambda image, name, template: (1, 1) if name == "main" else None)
+    monkeypatch.setattr(adb_ready, "_match", lambda image, name, template: None)
+    monkeypatch.setattr(adb_ready.screen, "check_screen", lambda *args, **kwargs: False)
+
+    def ready(**kwargs):
+        adb_ready.screen.current_screen = "main"
+        return True
+
+    monkeypatch.setattr(adb_ready.screen, "get_current_screen", ready)
     controller = AdbGameController(SimpleNamespace(ui_profile="touch_720", adb_tap_ms=None), logger=log)
     monkeypatch.setattr(controller, "_capture_virtual", lambda pixels, fresh: (9, object()))
     monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
@@ -447,6 +456,14 @@ def monthly_startup_frames():
     return frames
 
 
+def main_only_startup(monkeypatch):
+    """取帧健康用例只准备主界面和异常帧；列车补给的完整状态机另行注入。"""
+    adb_ready = module.game.adb_ready
+    screen = adb_ready.screen
+    monkeypatch.setattr(screen, "screen_map", {"main": screen.screen_map["main"]})
+    monkeypatch.setattr(adb_ready._MonthlyCard, "handle", lambda *args: False)
+
+
 @pytest.mark.parametrize(("scenario", "expected"), [
     ("black", "virtual_display_black"), ("no_first_frame", "frame_timeout"),
     ("cached_black", "frame_timeout"), ("issue_stall", "frame_timeout"),
@@ -462,6 +479,7 @@ def monthly_startup_frames():
 ])
 def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_startup_frames, scenario, expected):
     from module.game import adb, adb_ready
+    main_only_startup(monkeypatch)
 
     started = 200.0
     now = started
@@ -614,6 +632,7 @@ def test_app_automatically_recovers_startup_frames_once(
     entry, device, monkeypatch, monthly_startup_frames, record_property, scenario, outcome, requests, gestures,
 ):
     from module.game import adb, adb_ready, adb_frame_health
+    main_only_startup(monkeypatch)
 
     started = now = 200.0
     recovered_at = None
@@ -783,6 +802,7 @@ def test_shared_focus_recovery_through_startup_and_runtime_capture(
 ):
     from module.automation.input_base import limit_input_deadline
     from module.game import adb, adb_ready, adb_frame_health
+    main_only_startup(monkeypatch)
 
     started = now = 200.0
     runtime_at = None
@@ -915,7 +935,6 @@ def test_shared_focus_recovery_through_startup_and_runtime_capture(
         runtime_at = now
         assert controller._startup is None  # 真正通过入口结束启动检查后才注入运行期故障。
         finish = runtime_at + (21 if scenario == "deadline_before" else 26 if scenario == "deadline_during" else 220)
-        template = adb_ready._load_template("main")
         with limit_input_deadline(finish):
             if scenario == "idle_then_stall":
                 sleep(20)
@@ -933,8 +952,10 @@ def test_shared_focus_recovery_through_startup_and_runtime_capture(
                     done = False
                 if done and not picture():
                     fresh = controller.capture_frame(fresh=True)
-                    if fresh and adb_ready._match(fresh[0], "main", template):
-                        return True
+                    if fresh:
+                        adb_ready.auto.screenshot, adb_ready.auto.screenshot_pos, adb_ready.auto.screenshot_scale_factor = fresh
+                        if adb_ready.screen.check_screen("main", take_screenshot=False):
+                            return True
                 sleep(.5)
         raise AssertionError("设备恢复模拟未在固定轮次内结束")
 
@@ -1211,7 +1232,7 @@ def test_android_entry_exports_debug_and_traceback_and_restores_log_levels(entry
     monkeypatch.setattr(adb_ready.ImageUtils, "scale_and_match_template", lambda *_: (0.45, (0, 0)))
 
     def fail(*, on_summary):
-        adb_ready._match(Image.new("RGB", (1280, 720)), "menu", None)
+        adb_ready._match(Image.new("RGB", (1280, 720)), "click_enter", None)
         OCR.log_results(SimpleNamespace(logger=log), [{"txt": "委托"}])
         log.debug(f"识别目标: {green('委托')}")
         raise GameRecoveryError(red("委托失败后无法回到可操作界面"))
@@ -1222,7 +1243,7 @@ def test_android_entry_exports_debug_and_traceback_and_restores_log_levels(entry
     assert start(entry, "DAILY", bridge) == "runtime_error"
     diagnostics = [call[2] for call in bridge.calls if call[:2] == ("log", "DEBUG")]
     assert len(diagnostics) == 1
-    assert "ADB 启动模板 menu" in diagnostics[0] and "相似度=0.450 阈值=0.90" in diagnostics[0]
+    assert "ADB 启动模板 click_enter" in diagnostics[0] and "相似度=0.450 阈值=0.90" in diagnostics[0]
     assert "OCR识别结果: ['委托']" in diagnostics[0]
     assert "识别目标: 委托" in diagnostics[0]
     assert all("\033[" not in call[2] for call in bridge.calls if call[0] == "log")
@@ -1306,3 +1327,156 @@ def test_cleanup_closes_the_cloud_app_even_after_stop(entry, device, monkeypatch
     mutes = [call.kwargs["package"] for call in client.request.call_args_list if call.args[0] == "mute"]
     assert mutes and set(mutes) == {"com.miHoYo.cloudgames.hkrpg"}
     controller.close.assert_not_called()
+
+
+
+def test_task_log_hides_uid_before_it_reaches_the_app(entry):
+    bridge = Bridge()
+    handler = entry._TaskLog(bridge)
+
+    handler.emit(record(logging.INFO, "当前账号 UID:100937547"))
+    handler.emit(record(logging.DEBUG, "OCR识别结果: ['100937547', '开拓等级 70']"))
+    handler.flush_diagnostics()
+
+    assert bridge.calls[0] == ("log", "INFO", "当前账号 UID:***")
+    assert bridge.calls[1][:2] == ("log", "DEBUG")
+    assert bridge.calls[1][2].endswith("OCR识别结果: ['*********', '开拓等级 70']")
+
+
+def full_screen(color="white"):
+    return Image.new("RGB", (1280, 720), color)
+
+
+def test_error_frames_keep_the_first_and_the_latest_two(entry, tmp_path):
+    handler = entry._TaskLog(Bridge())
+    for number in range(1, 6):
+        handler.remember_screen(full_screen((number * 40, 255, 255)))
+        handler.emit(record(logging.ERROR, f"第 {number} 次出错"))
+        # 同一张画面上的后续错误不再多存一张。
+        handler.emit(record(logging.ERROR, f"第 {number} 次出错的补充"))
+
+    saved = handler.save_frames(tmp_path)
+
+    assert [item["message"] for item in saved] == ["第 1 次出错", "第 4 次出错", "第 5 次出错"]
+    assert [item["file"] for item in saved] == ["error-1.png", "error-2.png", "error-3.png"]
+    assert json.loads((tmp_path / "frames.json").read_text(encoding="utf-8")) == saved
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["error-1.png", "error-2.png", "error-3.png", "frames.json"]
+    assert handler.frames == []
+    assert handler.save_frames(tmp_path / "again") == []
+    assert not (tmp_path / "again").exists()
+
+
+def test_errors_before_the_first_full_screen_keep_no_frame(entry, tmp_path):
+    handler = entry._TaskLog(Bridge())
+    handler.emit(record(logging.ERROR, "OCR 模型校验失败"))
+    assert handler.save_frames(tmp_path) == []
+
+
+def test_saved_frames_hide_uid_and_keep_the_screen_in_memory_unchanged(entry, tmp_path):
+    handler = entry._TaskLog(Bridge())
+    screen = full_screen()
+    handler.remember_screen(screen)
+    handler.emit(record(logging.ERROR, "Traceback (most recent call last):\n  File \"adb_ready.py\", line 61\n"
+                                       "module.game.adb_transport.AdbError: 等待游戏就绪超时"))
+    ocr = Mock()
+    ocr.recognize_multi_lines.return_value = [
+        [[[600, 300], [760, 300], [760, 330], [600, 330]], ("UID:100937547", 0.99)],
+        [[[100, 300], [300, 300], [300, 330], [100, 330]], ("开拓等级 70", 0.99)],
+    ]
+
+    saved = handler.save_frames(tmp_path, ocr)
+
+    assert saved[0]["message"] == "module.game.adb_transport.AdbError: 等待游戏就绪超时"
+    assert saved[0]["ocr"] is True and saved[0]["frame_time"] > 0
+    with Image.open(tmp_path / "error-1.png") as image:
+        assert image.getpixel((40, 700)) == (0, 0, 0)
+        assert image.getpixel((800, 30)) == (0, 0, 0)
+        assert image.getpixel((680, 315)) == (0, 0, 0)
+        assert image.getpixel((200, 315)) == (255, 255, 255)
+        assert image.getpixel((10, 10)) == (255, 255, 255)
+    assert screen.getpixel((40, 700)) == (255, 255, 255)
+
+
+def test_cloud_frames_cover_the_passport_corner_when_ocr_fails(entry, tmp_path):
+    handler = entry._TaskLog(Bridge())
+    handler.remember_screen(full_screen())
+    handler.emit(record(logging.ERROR, "云·星穹铁道启动超时"))
+    ocr = Mock()
+    ocr.recognize_multi_lines.side_effect = TypeError("string indices must be integers")
+
+    saved = handler.save_frames(tmp_path, ocr, cloud=True)
+
+    assert saved[0]["ocr"] is False
+    with Image.open(tmp_path / "error-1.png") as image:
+        assert image.getpixel((10, 10)) == (0, 0, 0)
+
+
+def test_run_saves_masked_error_frames_before_ocr_exits(entry, device, monkeypatch, tmp_path):
+    import module.automation
+
+    automation = module.automation.auto
+    screen = full_screen()
+
+    def capture(*args, **kwargs):
+        automation.screenshot = screen
+        return screen, (0, 0, 1280, 720), 1
+
+    monkeypatch.setattr(automation, "take_screenshot", capture)
+    module.ocr.ocr.recognize_multi_lines.return_value = []
+    exits = []
+    module.ocr.ocr.exit_ocr.side_effect = lambda: exits.append((tmp_path / "frames" / "frames.json").exists())
+
+    def daily(on_summary):
+        automation.take_screenshot()
+        log.error("每日实训页：400 档礼盒点击后仍显示可领取")
+        return False
+
+    monkeypatch.setattr(rewards, "run_daily_training", daily)
+    bridge = Bridge()
+
+    result = entry.run(str(ROOT), "token", 29, "10", "Redmi", False, "DAILY", payload(), False, True, "zh_CN",
+                       bridge, str(tmp_path / "frames"))
+
+    assert result == "task_failed"
+    assert exits == [True]
+    saved = json.loads((tmp_path / "frames" / "frames.json").read_text(encoding="utf-8"))
+    assert [item["message"] for item in saved] == ["每日实训页：400 档礼盒点击后仍显示可领取"]
+    assert any(call[:2] == ("log", "INFO") and "已保存出错时的游戏画面 1 张" in call[2] for call in bridge.calls)
+    # 收尾后撤掉截图包装，App 进程里的下一轮重新装。
+    assert vars(automation)["take_screenshot"] is capture
+
+
+def test_run_without_a_frame_folder_saves_nothing(entry, device, monkeypatch, tmp_path):
+    import module.automation
+
+    automation = module.automation.auto
+    monkeypatch.setattr(automation, "take_screenshot", Mock(return_value=None))
+    monkeypatch.setattr(rewards, "run_daily_training", Mock(side_effect=RuntimeError("意外错误")))
+    bridge = Bridge()
+
+    assert start(entry, "DAILY", bridge) == "runtime_error"
+    assert not any("出错时的游戏画面" in str(call) for call in bridge.calls)
+
+
+def test_close_still_shuts_down_when_restoring_audio_fails(entry, monkeypatch):
+    bridge = Bridge()
+    client = Mock(closed=False)
+
+    def respond(command, **params):
+        if command == "mute":
+            raise module.game.adb_transport.AdbError("timeout", "设备端服务没有回应")
+        return {}, None
+
+    client.request.side_effect = respond
+    warning = Mock()
+    monkeypatch.setattr(log, "warning", warning)
+    session = entry._AppSession(client, bridge)
+    session._muted_package = "com.miHoYo.hkrpg"
+
+    session.close()
+
+    warning.assert_called_once_with("游戏音频恢复仍待确认：设备端服务没有回应")
+    assert [call.args[0] for call in client.request.call_args_list] == ["mute", "shutdown"]
+    client.close.assert_called_once_with()
+    # 恢复没有确认，下次打开 App 时还要再检查一遍音频。
+    assert ("audioRecoveryPending", False) not in bridge.calls

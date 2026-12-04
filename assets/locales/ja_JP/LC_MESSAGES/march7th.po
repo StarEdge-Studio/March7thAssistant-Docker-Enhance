@@ -13266,8 +13266,8 @@ msgid "还没领完"
 msgstr "未受取"
 
 #: module/special_catalog.py:53
-msgid "1 号位放远程普攻角色"
-msgstr "1 枠目に遠距離通常攻撃のキャラを置く"
+msgid "推荐1号位放少女体型远程普攻角色"
+msgstr "少女体型で遠距離通常攻撃を行うキャラを1枠目に置くのがおすすめ"
 
 #: app/content/special_model.py:17
 msgid "上次完成"
@@ -13515,9 +13515,12 @@ msgid "云 App 启动超时，本次任务已中断，请在设备上检查登�
 msgstr ""
 "クラウドアプリの起動がタイムアウトしたため、今回のタスクを中断しました。デバイス上のログイン、ネットワーク、クラウドゲームのメッセージを確認してください"
 
-#: module/game/adb_transport.py:86
-msgid "adb_game_client 必须为 cn（国服原生 App）或 cloud（国服云·星穹铁道 App）"
-msgstr "adb_game_client は cn（中国版ネイティブアプリ）または cloud（中国版クラウドスターレイル）を指定してください"
+#: module/game/adb_transport.py:56
+msgid ""
+"adb_game_client 必须为 cn（国服原生 App）、bilibili（B 服原生 App）或 cloud（国服云·星穹铁道 App）"
+msgstr ""
+"adb_game_client には cn（中国本土版ネイティブアプリ）、bilibili（Bilibili 版ネイティブアプリ）、または "
+"cloud（中国本土版クラウドスターレイル）を指定してください"
 
 #: app/card/adb_setting_cards.py:461
 msgid "选设备上安装的那一个。云·星穹铁道不用下载游戏，但可能要排队，会用掉云游戏时长"
@@ -13637,3 +13640,29 @@ msgstr "『崩壊：スターレイル』中国本土版（公式）"
 #: module/search/setting_text.py:195
 msgid "官服"
 msgstr "中国本土版（公式）"
+
+#: module/notification/results.py:12
+msgid "Windows 通知身份注册失败，请检查安装文件及开始菜单的访问权限"
+msgstr "Windows の通知IDを登録できませんでした。インストールファイルとスタートメニューへのアクセス権を確認してください。"
+#: module/notification/results.py:12
+msgid "此应用的 Windows 通知已关闭，请在系统通知设置中打开「三月七小助手」"
+msgstr "このアプリの Windows 通知が無効です。Windows の通知設定で「三月七小助手」を有効にしてください。"
+#: module/notification/results.py:12
+msgid "Windows 通知已关闭，请在系统通知设置中打开通知"
+msgstr "Windows 通知が無効です。Windows の通知設定で通知を有効にしてください。"
+#: module/notification/results.py:12
+msgid "Windows 通知被系统策略禁用，请联系系统管理员"
+msgstr "システムポリシーにより Windows 通知が無効になっています。システム管理者にお問い合わせください。"
+#: module/notification/results.py:12
+msgid "Windows 未识别小助手的通知身份，请重新启动小助手后重试"
+msgstr "Windows がアプリの通知IDを認識できませんでした。三月七アシスタントを再起動してから再試行してください。"
+#: module/notification/results.py:12
+msgid "当前系统不支持 Windows 原生通知"
+msgstr "このシステムでは Windows ネイティブ通知を利用できません。"
+#: module/notification/results.py:12
+msgid "Windows 未能发送通知，请重启小助手后重试"
+msgstr "Windows が通知を送信できませんでした。三月七アシスタントを再起動してから再試行してください。"
+
+#: module/notification/results.py:25
+msgid "Windows 阻止了此通知，请检查系统通知设置中的通知开关"
+msgstr "Windows がこの通知をブロックしました。Windows の通知設定で通知のスイッチを確認してください。"

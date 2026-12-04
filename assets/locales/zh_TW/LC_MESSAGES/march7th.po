@@ -13159,8 +13159,8 @@ msgid "还没领完"
 msgstr "還沒領完"
 
 #: module/special_catalog.py:53
-msgid "1 号位放远程普攻角色"
-msgstr "1 號位放遠程普攻角色"
+msgid "推荐1号位放少女体型远程普攻角色"
+msgstr "推薦1號位放少女體型遠程普攻角色"
 
 #: app/content/special_model.py:17
 msgid "上次完成"
@@ -13404,9 +13404,11 @@ msgstr "雲 App 排隊超時，本次任務已中斷，已保留當前排隊現�
 msgid "云 App 启动超时，本次任务已中断，请在设备上检查登录、网络或云游戏提示"
 msgstr "雲 App 啟動超時，本次任務已中斷，請在裝置上檢查登入、網路或雲遊戲提示"
 
-#: module/game/adb_transport.py:86
-msgid "adb_game_client 必须为 cn（国服原生 App）或 cloud（国服云·星穹铁道 App）"
-msgstr "adb_game_client 必須為 cn（國服原生 App）或 cloud（國服雲·星穹鐵道 App）"
+#: module/game/adb_transport.py:56
+msgid ""
+"adb_game_client 必须为 cn（国服原生 App）、bilibili（B 服原生 App）或 cloud（国服云·星穹铁道 App）"
+msgstr ""
+"adb_game_client 必須為 cn（國服原生 App）、bilibili（B 服原生 App）或 cloud（國服雲·星穹鐵道 App）"
 
 #: app/card/adb_setting_cards.py:461
 msgid "选设备上安装的那一个。云·星穹铁道不用下载游戏，但可能要排队，会用掉云游戏时长"
@@ -13516,3 +13518,29 @@ msgstr "《崩壞：星穹鐵道》官服"
 #: module/search/setting_text.py:195
 msgid "官服"
 msgstr "官服"
+
+#: module/notification/results.py:12
+msgid "Windows 通知身份注册失败，请检查安装文件及开始菜单的访问权限"
+msgstr "Windows 通知身份註冊失敗，請檢查安裝檔案及開始選單的訪問許可權"
+#: module/notification/results.py:12
+msgid "此应用的 Windows 通知已关闭，请在系统通知设置中打开「三月七小助手」"
+msgstr "此應用的 Windows 通知已關閉，請在系統通知設定中開啟「三月七小助手」"
+#: module/notification/results.py:12
+msgid "Windows 通知已关闭，请在系统通知设置中打开通知"
+msgstr "Windows 通知已關閉，請在系統通知設定中開啟通知"
+#: module/notification/results.py:12
+msgid "Windows 通知被系统策略禁用，请联系系统管理员"
+msgstr "Windows 通知被系統策略停用，請聯絡系統管理員"
+#: module/notification/results.py:12
+msgid "Windows 未识别小助手的通知身份，请重新启动小助手后重试"
+msgstr "Windows 未識別小助手的通知身份，請重新啟動小助手後重試"
+#: module/notification/results.py:12
+msgid "当前系统不支持 Windows 原生通知"
+msgstr "當前系統不支援 Windows 原生通知"
+#: module/notification/results.py:12
+msgid "Windows 未能发送通知，请重启小助手后重试"
+msgstr "Windows 未能傳送通知，請重啟小助手後重試"
+
+#: module/notification/results.py:25
+msgid "Windows 阻止了此通知，请检查系统通知设置中的通知开关"
+msgstr "Windows 阻止了此通知，請檢查系統通知設定中的通知開關"

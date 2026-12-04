@@ -23,6 +23,7 @@ from module.game import adb_transport as transport
 from tasks.game import adb_check
 from utils import paths
 from utils.pause import RunStopRequested, pause_ctl
+from tests.touch_screen import install_touch_screen
 
 
 def _png_bytes(image):
@@ -32,7 +33,7 @@ def _png_bytes(image):
 
 
 @pytest.mark.parametrize("badge", [(56, 9, 6), (55, 5, 10), (52, 9, 10)])
-def test_touch_menu_recognizes_the_button_with_a_notification_badge(badge):
+def test_touch_menu_recognizes_the_button_with_a_notification_badge(badge, monkeypatch):
     with Image.open("assets/touch_720/images/screen/menu_alert.png") as image:
         button = image.convert("RGB")
     x, y, radius = badge
@@ -42,7 +43,9 @@ def test_touch_menu_recognizes_the_button_with_a_notification_badge(badge):
     frame = Image.new("RGB", transport.RESOLUTION)
     frame.paste(button, (1110, 55))
 
-    assert adb_ready._match(frame, "menu", adb_ready._load_template("menu")) == (1138, 73)
+    screen, auto = install_touch_screen(monkeypatch)
+    auto.screenshot = frame
+    assert screen.check_screen("menu", take_screenshot=False)
 
 
 class FakeS1(socketserver.ThreadingTCPServer):
@@ -254,12 +257,13 @@ def adb(s1, monkeypatch, tmp_path):
         controller.close()
 
 
-@pytest.mark.parametrize("client_name", ["cn", "cloud"])
+@pytest.mark.parametrize("client_name", ["cn", "cloud", "bilibili"])
 def test_selected_android_app_owns_probe_launch_status_and_stop(adb, s1, monkeypatch, client_name):
     controller, fake = adb
     controller.cfg.adb_game_client = client_name
     client = transport.get_adb_game_client(controller.cfg)
     fake.packages = {client.package}
+    s1.top_activity = client.component
     s1.features.append("multiple_main_activities")
     shell = Mock(wraps=fake.shell)
     monkeypatch.setattr(fake, "shell", shell)
@@ -280,6 +284,27 @@ def test_selected_android_app_owns_probe_launch_status_and_stop(adb, s1, monkeyp
     shell.assert_called_with(f"pidof {client.package} || true")
     controller.stop_game()
     assert next(request for request in s1.requests if request["cmd"] == "stop_app")["package"] == client.package
+
+
+@pytest.mark.parametrize(("client_name", "installed", "expected", "others"), [
+    ("cn", {"com.miHoYo.hkrpg.bilibili"}, False, ("bilibili",)),
+    ("bilibili", {"com.miHoYo.hkrpg"}, False, ("cn",)),
+    ("bilibili", {"com.miHoYo.hkrpg.bilibili"}, True, ()),
+])
+def test_official_and_bilibili_installations_are_distinct(adb, client_name, installed, expected, others):
+    controller, fake = adb
+    controller.cfg.adb_game_client = client_name
+    fake.packages = installed
+
+    environment = transport._probe_environment(fake, controller.cfg)
+
+    assert environment.game_installed is expected
+    assert environment.other_clients == others
+    if not expected:
+        with pytest.raises(transport.AdbError) as error:
+            controller.start_game_process()
+        assert error.value.code == "game_not_installed"
+        assert all(request["cmd"] != "launch" for request in fake.service.requests)
 
 
 @pytest.mark.parametrize("name", ["bili", "global", "unknown", 7, ["cn"]])
@@ -307,23 +332,29 @@ def test_cloud_app_checks_the_selected_package_and_service_capability(adb, s1):
     assert all(request["cmd"] != "launch" for request in s1.requests)
 
 
-@pytest.mark.parametrize("activity", ["com.mihoyo.cloudgame.main.MiHoYoCloudMainActivity",
-                                     "com.mihoyo.gamecloud.playcenter.main.MainActivity"])
-def test_cloud_emulator_focus_accepts_both_app_pages_and_rejects_login(adb, s1, activity):
+@pytest.mark.parametrize(("client_name", "activity"), [
+    ("cloud", "com.mihoyo.cloudgame.main.MiHoYoCloudMainActivity"),
+    ("cloud", "com.mihoyo.gamecloud.playcenter.main.MainActivity"),
+    ("bilibili", "com.mihoyo.combosdk.ComboSDKActivity"),
+])
+def test_android_emulator_focus_accepts_selected_app_and_rejects_other_windows(adb, s1, client_name, activity):
     controller, fake = adb
     controller.cfg.adb_device_type = "emulator"
-    controller.cfg.adb_game_client = "cloud"
-    fake.packages = {"com.miHoYo.cloudgames.hkrpg"}
+    controller.cfg.adb_game_client = client_name
+    client = transport.get_adb_game_client(controller.cfg)
+    fake.packages = {client.package}
     fake.sdk = 34
     fake.display_size = "1280x720"
     fake.image = Image.new("RGB", transport.RESOLUTION, "white")
     s1.features.append("multiple_main_activities")
-    s1.top_activity = f"com.miHoYo.cloudgames.hkrpg/{activity}"
+    s1.top_activity = f"{client.package}/{activity}"
     fake.focus_output = f"  Display: mDisplayId=0\n  mCurrentFocus=Window{{123abc u0 {s1.top_activity}}}"
     controller.start_game_process()
     assert controller.capture_frame()
     assert controller.get_input_handler().mouse_click(20, 30)
-    s1.top_activity = "com.miHoYo.cloudgames.hkrpg/com.miHoYo.sdk.platform.SdkActivity"
+    s1.top_activity = f"com.miHoYo.hkrpg/{activity}"
+    assert not controller.get_input_handler().mouse_click(20, 30)
+    s1.top_activity = f"{client.package}/com.miHoYo.sdk.platform.SdkActivity"
     assert not controller.get_input_handler().mouse_click(20, 30)
 
 
@@ -830,9 +861,20 @@ def test_adb_check_uses_display_zero_physical_id_after_move_back(emulator_screen
         assert command == explicit_capture
         return menu if any(request["cmd"] == "tap" for request in s1.requests) else main_screen
 
-    def match(image, name, template):
-        expected = {"main": main_color, "menu": menu_color}.get(name)
-        return (38, 59) if image.getpixel((0, 0)) == expected else None
+    auto = SimpleNamespace()
+
+    def ready(**kwargs):
+        screen.current_screen = "main" if auto.screenshot.getpixel((0, 0)) == main_color else "menu"
+        return True
+
+    def check_screen(name, **kwargs):
+        if name == "monthly_card":
+            return False
+        auto.screenshot = controller.capture_frame()[0]
+        return auto.screenshot.getpixel((0, 0)) == menu_color
+
+    screen = SimpleNamespace(get_current_screen=ready, check_screen=check_screen,
+                             change_to=lambda name: controller.get_input_handler().mouse_click(38, 59))
 
     def measure(controller):
         assert controller.capture_frame()[0].getpixel((0, 0)) == main_color
@@ -841,9 +883,11 @@ def test_adb_check_uses_display_zero_physical_id_after_move_back(emulator_screen
     adb_output.side_effect = output
     monkeypatch.setattr(s1, "reply", reply)
     monkeypatch.setattr(adb_check, "_measure_frames", measure)
+    monkeypatch.setattr(adb_ready, "_load_template", lambda name: name)
+    monkeypatch.setattr(adb_ready, "_match", lambda *args: None)
     for module in (adb_ready, adb_check):
-        monkeypatch.setattr(module, "_load_template", lambda name: name)
-        monkeypatch.setattr(module, "_match", match)
+        monkeypatch.setattr(module, "auto", auto)
+        monkeypatch.setattr(module, "screen", screen)
     assert adb_check.run(controller) is True
     assert [call.args[0] for call in adb_output.call_args_list] == [_SCREEN_CAP, _DISPLAY_LIST] + [explicit_capture] * 3
     touch_targets = [request["display_id"] for request in s1.requests if request["cmd"] == "tap"]

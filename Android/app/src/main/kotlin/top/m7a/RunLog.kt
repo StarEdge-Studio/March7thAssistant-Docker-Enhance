@@ -1,7 +1,6 @@
 package top.m7a
 
 import java.io.File
-import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.time.Instant
@@ -19,6 +18,9 @@ data class LogEntry(
     val message: String,
     val heading: Boolean = false,
 )
+
+/** 每轮最后一行日志的开头，后面接结果。上报取出错原因时跳过这一行。 */
+internal const val RUN_END_LOG = "本轮结束："
 
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 private const val tracebackHeader = "Traceback (most recent call last):"
@@ -90,7 +92,7 @@ internal fun File.readRunLog(limit: Int): List<LogEntry> = useLines { lines ->
     tail.toList()
 }
 
-/** 保留近期调试记录，和本轮原始运行日志一起导出。调用方与运行日志共用一把锁。 */
+/** 保留近期调试记录，和本轮原始运行日志一起打进反馈文件。调用方与运行日志共用一把锁。 */
 internal class RunDiagnostics(directory: File, private val chunkBytes: Long = 512L * 1024) {
     private val current = File(directory, "last-run-diagnostics.log")
     private val previous = File(directory, "last-run-diagnostics.previous.log")
@@ -108,12 +110,6 @@ internal class RunDiagnostics(directory: File, private val chunkBytes: Long = 51
         current.appendBytes(bytes)
     }
 
-    fun exportTo(output: OutputStream) {
-        val files = listOf(previous, current).filter { it.length() > 0 }
-        if (files.isEmpty()) return
-        output.write("\n近期诊断（模板匹配、OCR 等）\n".toByteArray(Charsets.UTF_8))
-        for (file in files) {
-            file.inputStream().use { it.copyTo(output) }
-        }
-    }
+    /** 有内容的诊断文件，先旧后新。 */
+    fun files(): List<File> = listOf(previous, current).filter { it.length() > 0 }
 }

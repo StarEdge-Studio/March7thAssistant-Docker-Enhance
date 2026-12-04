@@ -34,6 +34,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -62,22 +63,46 @@ import top.m7a.LogCategory
 import top.m7a.LogEntry
 import top.m7a.LogLevel
 import top.m7a.R
+import top.m7a.RunRecord
+import top.m7a.TaskPhase
 import top.m7a.TaskState
 
 private enum class LogsSection { LOG, HELP }
 
+/** 只有出错时才在日志页顶部显示版本和机型，方便截图反馈；重新开始任务、成功或主动停止后隐藏。 */
+internal fun shouldShowRunEnvironment(state: TaskState, lastRun: RunRecord?): Boolean {
+    if (lastRun == null || state.busy) return false
+    return when (state.phase) {
+        TaskPhase.FAILED -> true
+        TaskPhase.SUCCEEDED, TaskPhase.STOPPED -> false
+        TaskPhase.IDLE -> lastRun.result != "success" && lastRun.result != "stopped"
+        else -> false
+    }
+}
+
 @Composable
-internal fun LogsScreen(state: TaskState, logs: List<LogEntry>, actions: AppActions) {
+internal fun LogsScreen(state: TaskState, logs: List<LogEntry>, lastRun: RunRecord?, navigator: Navigator) {
     var section by rememberSaveable { mutableStateOf(LogsSection.LOG) }
     var helpTarget by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
         Row(Modifier.evernightBackground(), verticalAlignment = Alignment.CenterVertically) {
             ScreenTitle(tr(R.string.logs_title), Modifier.weight(1f))
-            OutlinedButton(actions.exportLog, Modifier.heightIn(min = 44.dp), enabled = logs.isNotEmpty()) {
-                Icon(M7Icons.Download, null, Modifier.size(18.dp))
+            OutlinedButton(
+                { navigator.open(SubPage.FEEDBACK) }, Modifier.heightIn(min = 44.dp),
+                enabled = logs.isNotEmpty() || lastRun != null,
+            ) {
+                Icon(M7Icons.Feedback, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(tr(R.string.export_log))
+                Text(tr(R.string.feedback_open))
             }
+        }
+        // 出错时在日志页顶部显示版本和机型，方便截图反馈；重新开始新任务后隐藏。
+        if (lastRun != null && shouldShowRunEnvironment(state, lastRun)) {
+            Text(
+                lastRun.environment, Modifier.padding(horizontal = 4.dp),
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
         }
         Spacer(Modifier.height(10.dp))
         Segmented(
@@ -93,7 +118,9 @@ internal fun LogsScreen(state: TaskState, logs: List<LogEntry>, actions: AppActi
                 helpTarget = state.errorCode
                 section = LogsSection.HELP
             }
-            LogsSection.HELP -> HelpList(state.errorCode, helpTarget, state.shizukuAndroid17Warning, state.config.gameClient)
+            LogsSection.HELP -> HelpList(state.errorCode, helpTarget, state.shizukuAndroid17Warning, state.config.gameClient) {
+                navigator.open(SubPage.FEEDBACK)
+            }
         }
     }
 }
@@ -313,7 +340,13 @@ private fun SearchField(value: String, onChange: (String) -> Unit, modifier: Mod
 }
 
 @Composable
-private fun HelpList(current: String?, target: String?, shizukuAndroid17Warning: Boolean, client: GameClient) {
+private fun HelpList(
+    current: String?,
+    target: String?,
+    shizukuAndroid17Warning: Boolean,
+    client: GameClient,
+    onReport: () -> Unit,
+) {
     val currentTitle = errorInfo(current)?.title
     val targetTitle = errorInfo(target)?.title
     // 共用同一条说明的错误码只列一次，也按说明匹配跳转目标。
@@ -360,6 +393,19 @@ private fun HelpList(current: String?, target: String?, shizukuAndroid17Warning:
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+        }
+        // 照着做了还不行的，在列表最后一步进反馈页上报。
+        item {
+            PanelCard(padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)) {
+                Text(tr(R.string.help_more_title), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    tr(R.string.help_more_detail), Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onReport) { Text(tr(R.string.report_problem)) }
                 }
             }
         }
