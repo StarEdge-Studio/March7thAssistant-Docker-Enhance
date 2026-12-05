@@ -21,12 +21,12 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "run_history.json")
 LOGS_DIR = os.path.join(DATA_DIR, "logs")
 
-VALID_UI_THEMES = {"march7th", "evernight", "amber", "jade", "rose"}
+VALID_UI_THEMES = {"default", "march7th", "evernight", "tenghuang", "hyacine", "cyrene"}
 
 
 def normalize_ui_theme(raw: Any) -> str:
     val = str(raw or "").strip().lower()
-    return val if val in VALID_UI_THEMES else "march7th"
+    return val if val in VALID_UI_THEMES else "default"
 
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 GAME_UID_RE = re.compile(r"UID[:：]\s*(\d{9})")

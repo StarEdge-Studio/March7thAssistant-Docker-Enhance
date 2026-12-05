@@ -136,8 +136,8 @@ class RawYamlUpdateRequest(BaseModel):
 
 def get_ui_theme() -> str:
     """
-    返回当前生效的 M3E 配色主题 ID（march7th / evernight / amber / jade / rose）。
-    优先读取全局设置，未持久化时回退环境变量 WEBUI_THEME，默认 march7th。
+    返回当前生效的 M3E 配色主题 ID（default / march7th / evernight / tenghuang / hyacine / cyrene）。
+    优先读取全局设置，未持久化时回退环境变量 WEBUI_THEME，默认 default。
     """
     return normalize_ui_theme(scheduler.settings.get("ui_theme"))
 

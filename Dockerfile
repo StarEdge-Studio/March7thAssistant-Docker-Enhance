@@ -44,8 +44,8 @@ ENV MARCH7TH_BROWSER_DOWNLOAD_USE_MIRROR=false
 ENV MARCH7TH_AFTER_FINISH=Exit
 # 标记从 Docker 启动，避免控制台阻塞
 ENV MARCH7TH_DOCKER_STARTED=true
-# 默认 M3E 配色方案：march7th（可选 march7th / evernight / amber / jade / rose）
-ENV WEBUI_THEME=march7th
+# 默认 M3E 配色方案：default（可选 default / march7th / evernight / tenghuang / hyacine / cyrene）
+ENV WEBUI_THEME=default
 
 WORKDIR /m7a
 

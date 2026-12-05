@@ -15,7 +15,7 @@ function resolveInitialColorTheme() {
 }
 
 export const store = reactive({
-  // M3E 动态配色主题: 'march7th' | 'evernight' | 'amber' | 'jade' | 'rose'
+  // M3E 动态配色主题: 'default' | 'march7th' | 'evernight' | 'tenghuang' | 'hyacine' | 'cyrene'
   colorTheme: resolveInitialColorTheme(),
 
   // 认证配置与当前会话

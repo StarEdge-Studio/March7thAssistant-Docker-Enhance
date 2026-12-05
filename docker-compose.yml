@@ -11,8 +11,8 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - MARCH7TH_LOG_LEVEL=INFO
-      # 默认 M3E 配色方案（可选 march7th / evernight / amber / jade / rose，也可在 WebUI 全局设置中切换）
-      - WEBUI_THEME=march7th
+      # 默认 M3E 配色方案（可选 default / march7th / evernight / tenghuang / hyacine / cyrene，也可在 WebUI 全局设置中切换）
+      - WEBUI_THEME=default
       # ==========================================================
       # 认证模式一：Token 密钥认证（默认启用，未配置 OIDC 时生效）
       # ==========================================================
