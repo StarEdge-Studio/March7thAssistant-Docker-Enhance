@@ -12,9 +12,13 @@ from utils.image_utils import ImageUtils
 
 
 WHOLE = (0, 0, 1920, 1080)
+FIRST_TEAM = (372, 165)  # PC 预设列表首行标题栏；与队伍名称无关。
+TEAM_SLOTS = (1150, 1240, 1330, 1425)
 TENDENCIES = ("终结技", "持续伤害", "追加攻击", "击破")
 MODES = ("分形档案", "庸众集")
 COLLECTION_LEVELS = ("伟大谎言", "记住他们", "发条世界", "打印真实", "熄灭火焰", "躯壳迁移")
+TOMB_LEVEL = "谁人的陵寝"
+FRACTAL_STORY_LEVELS = ("消逝的帝国", "未来的预演", "冰冷的技术", "知识的中心")
 PLANE_LENGTHS = (4, 8, 6)
 PORTAL_LABELS = ("区域-战斗", "区域-首领", "区域-精英", "区域-遭遇", "区域-事件", "区域-奖励", "区域-休整", "区域-谬误")
 
@@ -192,9 +196,20 @@ def rewrite_name(frame):
 
 
 def replacement_selected(frame, index):
+    if not hasattr(frame, "crop"):
+        return False
     y = (532, 669, 807)[index]
     pixels = cv2.cvtColor(frame.crop((75, y-58, 125, y+58)), cv2.COLOR_RGB2HSV)
-    return np.count_nonzero(cv2.inRange(pixels, (50, 60, 150), (100, 255, 255))) > 150
+    return bool(np.count_nonzero(cv2.inRange(pixels, (50, 60, 150), (100, 255, 255))) > 150)
+
+
+def replacement_focused(frame, index):
+    """查看详情的权杖在左右边缘呈金色括号；同名/锁定替换时点击其他权杖只会移动金框。"""
+    if not hasattr(frame, "crop"):
+        return False
+    y = (532, 669, 807)[index]
+    pixels = cv2.cvtColor(frame.crop((75, y-58, 125, y+58)), cv2.COLOR_RGB2HSV)
+    return bool(np.count_nonzero(cv2.inRange(pixels, (10, 80, 150), (35, 255, 255))) > 150)
 
 
 def choose_option(options, kind):
@@ -273,6 +288,15 @@ class Frame:
             for _, (text, confidence) in result or []:
                 if confidence >= .8 and re.fullmatch(r"难题等级[0-6]", re.sub(r"\s", "", text)):
                     frame.labels += (Label(re.sub(r"\s", "", text), (710, 153)),)
+        if frame.tomb_missing_on_home:
+            # 复杂背景或暗化状态下全图 OCR 可能漏掉「谁人的陵寝」，对同一帧局部复核。
+            area = (1040, 460, 1360, 580)
+            result = ocr.recognize_multi_lines(frame.crop(area))
+            frame.labels += tuple(Label(re.sub(r"\s", "", text), (
+                area[0]+round(sum(p[0] for p in box)/len(box)),
+                area[1]+round(sum(p[1] for p in box)/len(box)),
+            )) for box, (text, confidence) in result or [] if confidence >= .5)
+            frame.__dict__.pop("page", None)
         return frame
 
     @cached_property
@@ -300,28 +324,55 @@ class Frame:
         return self.find(*targets, **kwargs) is not None
 
     @cached_property
+    def _empty_slots(self):
+        return tuple(bool(self.match("./assets/images/share/universe/empty_character_slot.png",
+                                     (x-28, 940, x+28, 995), .8)) for x in TEAM_SLOTS)
+
+    @cached_property
     def empty_team(self):
-        return all(self.match("./assets/images/share/universe/empty_character_slot.png",
-                              (x-28, 940, x+28, 995), .8) for x in (1150, 1240, 1330, 1425))
+        return all(self._empty_slots)
 
     @cached_property
     def team_size(self):
-        # 空槽只有灰白人形；角色头像的中央具有肤色、头发或服装颜色。
-        return sum(np.count_nonzero(cv2.inRange(
-            cv2.cvtColor(self.crop((x-20, 949, x+20, 989)), cv2.COLOR_RGB2HSV),
-            (0, 35, 55), (179, 255, 255))) >= 120 for x in (1150, 1240, 1330, 1425))
+        # 先排除匹配空槽人形模板的位置，避免半透明红底等背景透色被误判为角色头像。
+        return sum(
+            not empty and np.count_nonzero(cv2.inRange(
+                cv2.cvtColor(self.crop((x-20, 949, x+20, 989)), cv2.COLOR_RGB2HSV),
+                (0, 35, 55), (179, 255, 255))) >= 120
+            for x, empty in zip(TEAM_SLOTS, self._empty_slots)
+        )
 
     @property
     def team_panel(self):
         return self.has("角色列表", "预设编队", area=(0, 0, 580, 170))
 
     @property
+    def preset_panel(self):
+        return self.team_panel and self.light_button((305, 76, 550, 103))
+
+    @property
     def home_mode(self):
         if self.has("分形档案", area=(1550, 860, 1910, 1040), contains=True):
             return "庸众集"
-        if self.has("庸众集", area=(1550, 860, 1910, 1040), contains=True) or self.has("谁人的陵寝", area=(300, 150, 1700, 950)):
+        if (self.has("庸众集", area=(1550, 860, 1910, 1040), contains=True)
+                or self.has(TOMB_LEVEL, *FRACTAL_STORY_LEVELS, area=(300, 150, 1700, 950))):
             return "分形档案"
         return None
+
+    @property
+    def story_chapter(self):
+        return next((name for name in FRACTAL_STORY_LEVELS
+                     if self.has(name, area=(50, 30, 550, 170))
+                     or self.has(name, area=(1050, 90, 1500, 170))), None)
+
+    @property
+    def tomb_missing_on_home(self):
+        """主界面已呈现分形档案前置剧情关卡，但未出现「谁人的陵寝」与「庸众集」入口。"""
+        return (self.page == "home"
+                and self.home_mode == "分形档案"
+                and not self.has(TOMB_LEVEL, area=(300, 150, 1700, 950))
+                and not self.has("庸众集", area=(1550, 860, 1910, 1040), contains=True)
+                and self.has(*FRACTAL_STORY_LEVELS, area=(300, 150, 1700, 950)))
 
     @property
     def collection_level(self):
@@ -348,11 +399,6 @@ class Frame:
             opened = bool(self.match("./assets/images/share/unknowable/collection_open.png", area, .85, (.9, 1.1)))
             cards.append(CollectionCard(name, label.point, complete if complete != opened else None))
         return tuple(cards)
-
-    def preset_enabled(self, number):
-        label = self.find(f"队伍{number}", area=(0, 115, 350, 1015))
-        return bool(label and self.team_size and self.has(
-            "已启用", area=(420, label.point[1]-32, 570, label.point[1]+32)))
 
     @property
     def difficulty(self):
@@ -462,6 +508,10 @@ class Frame:
         return self.round_key((1050, 560, 1135, 665))
 
     @cached_property
+    def hud_collapse_button(self):
+        return self.match("./assets/images/screen/divergent_universe/show.png", (383, 57, 454, 105), .9)
+
+    @cached_property
     def page(self):
         from tasks.weekly.weekly_reward import WEEKLY_TITLE
 
@@ -479,6 +529,10 @@ class Frame:
                 and self.has("取消", area=(550, 610, 900, 750))
                 and self.has("确认", area=(1000, 610, 1450, 750))):
             return "exit"
+        if (self.has("切换为队伍中预设的命途", area=(450, 420, 1470, 720), contains=True)
+                and self.has("取消", "取消启用", area=(500, 660, 960, 880))
+                and self.has("确认", "确认启用", area=(960, 660, 1450, 880))):
+            return "path_switch"
         if (self.has("替换权杖", area=(50, 30, 350, 170))
                 or self.has("替换权杖", area=(700, 40, 1250, 135))):
             return "scepter_replace"
@@ -520,8 +574,9 @@ class Frame:
         if self.has("启动「模拟宇宙」", area=(1400, 900, 1910, 1040)):
             return "setup"
         if (self.home_mode == "庸众集" and self.has("不可知域", area=(50, 20, 350, 150))
-                or self.has("谁人的陵寝", area=(300, 150, 1700, 950))
-                or self.has("不可知域", area=(50, 20, 350, 150)) and self.has("重整模型")):
+                or self.has(TOMB_LEVEL, area=(300, 150, 1700, 950))
+                or self.has("不可知域", area=(50, 20, 350, 150))
+                and (self.has("重整模型") or self.has(*FRACTAL_STORY_LEVELS, area=(300, 150, 1700, 950)))):
             return "home"
         if (self.has("结束并结算", "结束探索", "确认结算", "暂离", "继续挑战", "继续探索", area=(100, 600, 1840, 1050))
                 or self.has("结束并结算", "结束探索", "确认结束进程", "结算并重置进度", contains=True)

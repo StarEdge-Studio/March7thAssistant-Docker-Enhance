@@ -10,7 +10,7 @@ from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CheckBox, DropDownP
 
 from app.common.scroll_area import PageScrollArea
 from app.overview.style import accent, brand, primary_button_qss, text_color, tone
-from app.overview.widgets import ElidedLabel, IconTile, LinkButton, Pill
+from app.overview.widgets import ElidedLabel, IconTile, LinkButton, TaskStatusPill
 from module.localization import tr
 from module.search import normalize
 from .common import STATUS_TONES, SideActions, bare_switch, column_width, icon_of, is_evernight, secondary, style_primary
@@ -119,12 +119,12 @@ class TaskRow(QWidget):
             painter.setBrush(QColor(c, c, c, 15 if self._selected else 8))
             painter.drawRoundedRect(QRectF(self.rect()), 6, 6)
         if self._selected:
-            painter.setBrush(accent(is_evernight()))
+            painter.setBrush(brand(is_evernight()))
             painter.drawRoundedRect(QRectF(0, self.height() / 2 - 9, 3, 18), 1.5, 1.5)
         if self._overridden:
             # 名称后的小圆点；名称标签占满一列，圆点跟在文字后面。
             x = self.nameLabel.x() + min(self.nameLabel.width(), self.nameLabel.fontMetrics().horizontalAdvance(self.nameLabel.text())) + 9
-            painter.setBrush(brand(is_evernight()))
+            painter.setBrush(accent(is_evernight()))
             painter.drawEllipse(QRectF(x - 3, self.nameLabel.geometry().center().y() - 2.5, 6, 6))
 
 
@@ -264,7 +264,7 @@ class TaskHeader(SideActions, SimpleCardWidget):
         self.setBorderRadius(8)
         self.tile = IconTile(self, size=52, icon_size=26)
         self.titleLabel = SubtitleLabel(tr(task.name), self)
-        self.statusPill = Pill(self, dot=True, height=22)
+        self.statusPill = TaskStatusPill(self, dot=True)
         self.descriptionLabel = secondary(BodyLabel(tr(task.description), self))
         self.descriptionLabel.setWordWrap(True)
         self.joinLabel = BodyLabel(tr("加入完整运行"), self)
@@ -330,7 +330,7 @@ class TaskHeader(SideActions, SimpleCardWidget):
 
     def _wideWidth(self):
         # 左边一栏取标题行、说明和进度行里最宽的那一项（进度行的文字可能比标题长），至少留 220 给说明。
-        title = self.titleLabel.sizeHint().width() + 10 + self.statusPill.sizeHint().width()
+        title = self.titleLabel.sizeHint().width() + 10 + self.statusPill.width()
         column = max(title, column_width(self.textColumn, skip=self.actions), 220)
         return 40 + 52 + 16 + column + 16 + self.actions.sizeHint().width()
 
@@ -355,12 +355,8 @@ class TaskHeader(SideActions, SimpleCardWidget):
     def refresh(self):
         status = self.model.status(self.task.id)
         available = self.model.available(self.task.id)
-        repeat = status.kind == "done_repeat"
-        self.statusPill.setPill(status.text, STATUS_TONES.get(status.kind, "neutral"), evernight=is_evernight(),
-                                repeat=repeat)
-        hint = tr("今日已完成，将再次执行") if repeat else ""
-        self.statusPill.setToolTip(hint)
-        self.statusPill.setAccessibleName(hint or status.text)
+        self.statusPill.setStatus(status.text, STATUS_TONES.get(status.kind, "neutral"),
+                                  repeat=status.kind == "done_repeat", evernight=is_evernight())
         self.joinSwitch.blockSignals(True)
         self.joinSwitch.setChecked(self.model.enabled(self.task.id))
         self.joinSwitch.blockSignals(False)

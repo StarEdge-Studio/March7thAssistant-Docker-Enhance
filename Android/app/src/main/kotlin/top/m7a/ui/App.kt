@@ -3,21 +3,38 @@ package top.m7a.ui
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,9 +42,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import top.m7a.Catalog
@@ -61,6 +83,13 @@ internal class AppActions(
     val openUpdateUrl: (String) -> Unit,
     val openAppSettings: () -> Unit,
     val openNotificationSettings: () -> Unit,
+    val openDisplaySettings: () -> Unit,
+    val openDeveloperSettings: () -> Unit,
+    val openLocaleSettings: () -> Unit,
+    /** 关闭荣耀「智能分辨率」提示弹窗；参数为 true 表示用户明确确认已关闭，以后不再弹出。 */
+    val dismissHonorSmartResolutionPrompt: (Boolean) -> Unit,
+    /** 关闭 OPPO / 一加 / 真我「禁止权限监控」提示弹窗；参数为 true 表示用户明确确认已开启，以后不再弹出。 */
+    val dismissOplusPermissionMonitoringPrompt: (Boolean) -> Unit,
     /** 打包反馈文件后交给系统分享或保存，参数表示是否附带出错画面。 */
     val saveFeedback: (Boolean) -> Unit,
     val shareFeedback: (Boolean) -> Unit,
@@ -77,8 +106,11 @@ internal class DeviceInfo(
     val sdk: Int,
     val release: String,
     val miui: Boolean,
+    val honor: Boolean = false,
+    val oplus: Boolean = false,
     val notificationsAllowed: Boolean,
     val version: String,
+    val ignoringBatteryOptimizations: Boolean? = null,
 )
 
 internal enum class Tab(val label: Int, val icon: ImageVector) {
@@ -100,6 +132,9 @@ internal class Demo(
     val installedVersion: String?,
     val sdk: Int? = null,
     val release: String? = null,
+    val honor: Boolean? = null,
+    val oplus: Boolean? = null,
+    val miui: Boolean? = null,
     val record: RunRecord? = null,
     val report: ReportState? = null,
     val reportHistory: List<ReportEntry> = emptyList(),
@@ -208,9 +243,10 @@ internal fun App(
                                 },
                                 updateVersion = update.detectedVersion,
                                 gamePreview = gamePreview.takeIf { page == null && tab == Tab.HOME },
+                                device = device,
                             )
                             Tab.TASKS -> TasksScreen(state, catalog, actions, navigator)
-                            Tab.LOGS -> LogsScreen(state, logs, lastRun, navigator)
+                            Tab.LOGS -> LogsScreen(state, logs, lastRun, device, navigator)
                             Tab.SETTINGS -> SettingsScreen(
                                 state, device, appearance, actions, navigator, telemetryEnabled, focusTheme,
                                 onThemeFocused = { focusTheme = false },
@@ -221,4 +257,195 @@ internal fun App(
             }
         }
     }
+    if (device.honor && state.honorSmartResolutionPrompt) {
+        HonorSmartResolutionDialog(
+            onOpenDisplaySettings = actions.openDisplaySettings,
+            onDismissTemporarily = { actions.dismissHonorSmartResolutionPrompt(false) },
+            onConfirmClosed = { actions.dismissHonorSmartResolutionPrompt(true) },
+        )
+    } else if (device.oplus && state.oplusPermissionMonitoringPrompt) {
+        OplusPermissionMonitoringDialog(
+            onOpenDeveloperSettings = actions.openDeveloperSettings,
+            onOpenLocaleSettings = actions.openLocaleSettings,
+            onOpenShizukuManual = actions.openShizukuManual,
+            onDismissTemporarily = { actions.dismissOplusPermissionMonitoringPrompt(false) },
+            onConfirmEnabled = { actions.dismissOplusPermissionMonitoringPrompt(true) },
+        )
+    }
+}
+
+/**
+ * 荣耀设备出错时的「智能分辨率」强确认弹窗。
+ * 禁止误点外部或返回键跳过；只有勾选确认已关闭后才允许点「已关闭，不再提示」写入持久状态。
+ */
+@Composable
+private fun HonorSmartResolutionDialog(
+    onOpenDisplaySettings: () -> Unit,
+    onDismissTemporarily: () -> Unit,
+    onConfirmClosed: () -> Unit,
+) {
+    var confirmed by rememberSaveable { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        icon = { Icon(M7Icons.Warning, null, tint = LocalBrand.current.warning) },
+        title = { Text(tr(R.string.honor_smart_resolution_dialog_title)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(tr(R.string.honor_smart_resolution_dialog_body), style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(
+                    onOpenDisplaySettings,
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                ) {
+                    Text(tr(R.string.honor_smart_resolution_open_settings))
+                    Spacer(Modifier.width(6.dp))
+                    Icon(M7Icons.OpenInNew, null, Modifier.size(16.dp))
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .toggleable(value = confirmed, role = Role.Checkbox) { confirmed = it }
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = confirmed, onCheckedChange = null)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        tr(R.string.honor_smart_resolution_confirm_checkbox),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirmClosed, enabled = confirmed) {
+                Text(tr(R.string.honor_smart_resolution_confirm_button))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissTemporarily) {
+                Text(tr(R.string.honor_smart_resolution_later_button))
+            }
+        },
+    )
+}
+
+/**
+ * OPPO / 一加 / 真我设备在 Shizuku 模式下点按/启动异常时的「禁止权限监控」强确认弹窗。
+ * 常规步骤默认展示，ColorOS 16.0.7+ 切英文步骤折叠在下方按需展开；只有勾选确认后才持久化不再弹出。
+ */
+@Composable
+private fun OplusPermissionMonitoringDialog(
+    onOpenDeveloperSettings: () -> Unit,
+    onOpenLocaleSettings: () -> Unit,
+    onOpenShizukuManual: () -> Unit,
+    onDismissTemporarily: () -> Unit,
+    onConfirmEnabled: () -> Unit,
+) {
+    var confirmed by rememberSaveable { mutableStateOf(false) }
+    var showColorOs16Steps by rememberSaveable { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+        icon = { Icon(M7Icons.Warning, null, tint = LocalBrand.current.warning) },
+        title = { Text(tr(R.string.oplus_permission_monitoring_dialog_title)) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(tr(R.string.oplus_permission_monitoring_dialog_body), style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(
+                    onOpenDeveloperSettings,
+                    Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                ) {
+                    Text(tr(R.string.oplus_permission_monitoring_open_dev_settings))
+                    Spacer(Modifier.width(6.dp))
+                    Icon(M7Icons.OpenInNew, null, Modifier.size(16.dp))
+                }
+                Column {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .clickable(role = Role.Button) { showColorOs16Steps = !showColorOs16Steps }
+                            .heightIn(min = 44.dp)
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            tr(R.string.oplus_permission_monitoring_coloros16_toggle),
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Icon(
+                            M7Icons.ExpandMore, null,
+                            Modifier.rotate(if (showColorOs16Steps) 180f else 0f),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    AnimatedVisibility(showColorOs16Steps) {
+                        Column(
+                            Modifier.padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                tr(R.string.oplus_permission_monitoring_coloros16_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(
+                                onOpenLocaleSettings,
+                                Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                            ) {
+                                Text(tr(R.string.oplus_permission_monitoring_open_locale_settings))
+                                Spacer(Modifier.width(6.dp))
+                                Icon(M7Icons.OpenInNew, null, Modifier.size(16.dp))
+                            }
+                            TextButton(
+                                onOpenShizukuManual,
+                                Modifier.align(Alignment.End),
+                            ) {
+                                Text(tr(R.string.shizuku_manual))
+                                Spacer(Modifier.width(6.dp))
+                                Icon(M7Icons.OpenInNew, null, Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .toggleable(value = confirmed, role = Role.Checkbox) { confirmed = it }
+                        .heightIn(min = 48.dp)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(checked = confirmed, onCheckedChange = null)
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        tr(R.string.oplus_permission_monitoring_confirm_checkbox),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirmEnabled, enabled = confirmed) {
+                Text(tr(R.string.oplus_permission_monitoring_confirm_button))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissTemporarily) {
+                Text(tr(R.string.oplus_permission_monitoring_later_button))
+            }
+        },
+    )
 }

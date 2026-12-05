@@ -29,6 +29,9 @@ public final class DeviceProcessFixture {
             System.err.println("M7A_APP_PORT 1");
             System.err.println("x".repeat(1024 * 1024));
         }
+        if (mode.equals("trace")) {
+            System.out.println("M7A_APP_TRACE premature before ready");
+        }
         System.out.println("M7A_APP_STDIN_READY");
         String token = in.readLine();
         if (token == null) return;
@@ -40,9 +43,22 @@ public final class DeviceProcessFixture {
                 System.err.println("rejected " + token);
                 System.out.println("M7A_APP_PORT 65536");
                 return;
+            case "trace":
+                System.out.println("M7A_APP_TRACE instance lock fell back (" + token + ")");
+                System.out.println("M7A_APP_PORT 4321");
+                break;
             case "no-port": break;
             default: System.out.println("M7A_APP_PORT 4321");
         }
-        if (in.readLine() != null) System.exit(8);
+        if (in.readLine() != null) {
+            if (mode.equals("runtime-crash")) {
+                System.err.println("Native registration unable to find class 'com/android/server/TrustedUIService'; aborting...");
+                for (int i = 0; i < 80; i++) System.err.println("diagnostic frame " + i);
+                System.err.println("session " + token);
+                System.err.println("M7A_SERVICE_EXIT pid=123 signal=6 (Aborted)");
+                System.exit(134);
+            }
+            System.exit(8);
+        }
     }
 }

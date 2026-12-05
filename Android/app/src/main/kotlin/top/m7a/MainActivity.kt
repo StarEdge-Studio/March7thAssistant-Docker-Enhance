@@ -12,9 +12,11 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -61,6 +63,9 @@ import top.m7a.ui.reportServerFrom
 import top.m7a.ui.unknownApkSourcesIntent
 
 /** 正式界面的宿主。任务状态和操作都走 TaskController，这里只处理系统权限、文件选择和外部跳转。 */
+internal fun shouldKeepScreenOn(state: TaskState, demoMode: Boolean): Boolean =
+    !demoMode && state.busy && !state.panelOff
+
 class MainActivity : ComponentActivity() {
     private val controller by lazy { TaskController.get(this) }
     private lateinit var appearance: Appearance
@@ -68,7 +73,10 @@ class MainActivity : ComponentActivity() {
     private val usage by lazy { UsageTelemetry.get(this) }
     private val reporter by lazy { IssueReporter.get(this) }
     private var demoMode = false
+    private var demoHonorPrompt by mutableStateOf(false)
+    private var demoOplusPrompt by mutableStateOf(false)
     private var notificationsAllowed by mutableStateOf(true)
+    private var ignoringBatteryOptimizations by mutableStateOf<Boolean?>(null)
     private var telemetryEnabled by mutableStateOf(true)
     private var preparingShizukuInstall = false
     private var packingFeedback by mutableStateOf(false)
@@ -87,6 +95,8 @@ class MainActivity : ComponentActivity() {
         telemetryEnabled = usage.enabled
         val demo = demoFrom(intent)
         demoMode = demo != null
+        demoHonorPrompt = demo?.state?.honorSmartResolutionPrompt == true
+        demoOplusPrompt = demo?.state?.oplusPermissionMonitoringPrompt == true
         reportServerFrom(intent)?.let { reporter.server = it }
         appearance = ViewModelProvider(this)[AppearanceViewModel::class.java].load(demo != null, demo?.theme)
         val liveUpdater by lazy {
@@ -106,17 +116,31 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             val state by controller.state.collectAsStateWithLifecycle()
+            val keepScreenOn = shouldKeepScreenOn(state, demo != null)
+            DisposableEffect(keepScreenOn) {
+                if (keepScreenOn) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+            }
             val logs by controller.logs.collectAsStateWithLifecycle()
             val lastRun by controller.lastRun.collectAsStateWithLifecycle()
             val report by reporter.state.collectAsStateWithLifecycle()
             val reportHistory by reporter.history.collectAsStateWithLifecycle()
-            val device = remember(notificationsAllowed) {
+            val device = remember(notificationsAllowed, ignoringBatteryOptimizations) {
                 DeviceInfo(
                     sdk = demo?.sdk ?: Build.VERSION.SDK_INT,
                     release = demo?.release ?: Build.VERSION.RELEASE,
-                    miui = listOf(Build.MANUFACTURER, Build.BRAND).any { it.lowercase() in XIAOMI_BRANDS },
+                    miui = demo?.miui ?: isXiaomiDevice(),
+                    honor = demo?.honor ?: isHonorDevice(),
+                    oplus = demo?.oplus ?: isOplusDevice(),
                     notificationsAllowed = notificationsAllowed,
                     version = demo?.installedVersion ?: BuildConfig.VERSION_NAME,
+                    ignoringBatteryOptimizations = if (demo != null) null else ignoringBatteryOptimizations,
                 )
             }
             val evernight = appearance.evernightActive
@@ -132,7 +156,11 @@ class MainActivity : ComponentActivity() {
                     if (demo != null) {
                         val preview = rememberDemoUpdater(intent, updatePreferences)
                         App(
-                            demo.state, demo.logs, controller::catalog, device, appearance, actions, updatePreferences,
+                            demo.state.copy(
+                                honorSmartResolutionPrompt = demoHonorPrompt,
+                                oplusPermissionMonitoringPrompt = demoOplusPrompt,
+                            ),
+                            demo.logs, controller::catalog, device, appearance, actions, updatePreferences,
                             initialTab = demo.tab, initialPage = demo.page, updater = preview, telemetryEnabled = telemetryEnabled,
                             lastRun = demo.record, feedbackFrames = controller::feedbackFrames, packingFeedback = packingFeedback,
                             report = demo.report ?: ReportState.Idle, reportHistory = demo.reportHistory,
@@ -155,10 +183,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         appearance.visible = true
+        if (!demoMode) controller.appVisibilityChanged(true)
     }
 
     override fun onStop() {
         if (!isChangingConfigurations) {
+            if (!demoMode) controller.appVisibilityChanged(false)
             appearance.visible = false
             appearance.finishIntro()
         }
@@ -179,6 +209,7 @@ class MainActivity : ComponentActivity() {
         controller.refreshPermission()
         controller.recover()
         refreshNotifications()
+        refreshBatteryOptimization()
     }
 
     private fun actions() = AppActions(
@@ -206,6 +237,17 @@ class MainActivity : ComponentActivity() {
         },
         openNotificationSettings = {
             open(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        },
+        openDisplaySettings = ::openDisplaySettings,
+        openDeveloperSettings = ::openDeveloperSettings,
+        openLocaleSettings = ::openLocaleSettings,
+        dismissHonorSmartResolutionPrompt = { confirmedClosed ->
+            if (demoMode) demoHonorPrompt = false
+            else controller.dismissHonorSmartResolutionPrompt(confirmedClosed)
+        },
+        dismissOplusPermissionMonitoringPrompt = { confirmedEnabled ->
+            if (demoMode) demoOplusPrompt = false
+            else controller.dismissOplusPermissionMonitoringPrompt(confirmedEnabled)
         },
         saveFeedback = { withFrames ->
             feedbackWithFrames = withFrames
@@ -237,6 +279,12 @@ class MainActivity : ComponentActivity() {
     private fun refreshNotifications() {
         notificationsAllowed = Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun refreshBatteryOptimization() {
+        ignoringBatteryOptimizations = runCatching {
+            getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        }.getOrNull()
     }
 
     private fun installShizuku() {
@@ -341,6 +389,21 @@ class MainActivity : ComponentActivity() {
         if (copied && Build.VERSION.SDK_INT < 33) toast(R.string.feedback_code_copied)
     }
 
+    private fun openDisplaySettings() {
+        if (runCatching { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }.isSuccess) return
+        open(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun openDeveloperSettings() {
+        if (runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }.isSuccess) return
+        open(Intent(Settings.ACTION_SETTINGS))
+    }
+
+    private fun openLocaleSettings() {
+        if (runCatching { startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS)) }.isSuccess) return
+        open(Intent(Settings.ACTION_SETTINGS))
+    }
+
     private fun view(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url))
 
     private fun open(intent: Intent) {
@@ -353,7 +416,6 @@ class MainActivity : ComponentActivity() {
         // 与 res/xml/feedback_paths.xml 的 cache-path 一致。
         private const val FEEDBACK_FOLDER = "feedback"
         private const val PROJECT_PAGE = "https://github.com/moesnow/March7thAssistant"
-        private val XIAOMI_BRANDS = setOf("xiaomi", "redmi", "poco")
         private var askedForNotifications = false
     }
 }

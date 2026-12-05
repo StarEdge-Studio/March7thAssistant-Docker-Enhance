@@ -103,11 +103,13 @@ internal class FeedbackFrame(
     val frameTime: Long?,
     val message: String,
     val ocr: Boolean,
+    val cached: Boolean = false,
 )
 
 /** frames.json 里的一条，反馈文件和上报的 meta 都用它。 */
 internal fun FeedbackFrame.indexEntry(): Map<String, Any?> = linkedMapOf(
     "file" to file.name, "error_time" to errorTime, "frame_time" to frameTime, "message" to message, "ocr" to ocr,
+    "cached" to cached,
 )
 
 private val frameName = Regex("error-[0-9]{1,2}\\.png")
@@ -120,7 +122,8 @@ internal fun readFeedbackFrames(directory: File): List<FeedbackFrame> = runCatch
         val name = row["file"] as? String
         val file = name?.takeIf(frameName::matches)?.let { File(directory, it) }
         if (file == null || !file.isFile) return@mapNotNull null
-        FeedbackFrame(file, row["error_time"] as? Long, row["frame_time"] as? Long, row["message"] as? String ?: "", row["ocr"] == true)
+        FeedbackFrame(file, row["error_time"] as? Long, row["frame_time"] as? Long, row["message"] as? String ?: "",
+            row["ocr"] == true, row["cached"] == true)
     }
 }.getOrDefault(emptyList())
 
@@ -155,12 +158,13 @@ private val romKeys = setOf(
     // 刷机 ROM
     "ro.lineage.build.version", "ro.lineage.display.version", "ro.crdroid.display.version",
 )
+private val diagnosticPropertyKeys = setOf("persist.sys.permission.enable")
 private val propertyLine = Regex("\\[([^\\]]+)]: \\[(.*)]")
 
-/** 只留上面两组白名单里的系统属性。 */
+/** 只留上面三组白名单里的系统属性。 */
 internal fun parseSystemProperties(lines: Sequence<String>): Map<String, String> = lines
     .mapNotNull { propertyLine.matchEntire(it)?.destructured }
-    .filter { (key, value) -> value.isNotBlank() && (key in romKeys || key in marketNameKeys) }
+    .filter { (key, value) -> value.isNotBlank() && (key in romKeys || key in marketNameKeys || key in diagnosticPropertyKeys) }
     .associate { (key, value) -> key to value.take(120) }
 
 /** 读一个 getprop 进程的输出。三秒没读完就结束进程。 */
@@ -231,7 +235,13 @@ private fun Context.shizukuSnapshot(): Map<String, Any?> {
 }
 
 /** 反馈文件里的手机和小助手信息。只取排查要用的，不读序列号、IMEI、账号这类标识。 */
-internal fun Context.environmentSnapshot(privilege: Privilege, permission: PermissionState, client: GameClient): Map<String, Any?> {
+internal fun Context.environmentSnapshot(
+    privilege: Privilege,
+    permission: PermissionState,
+    client: GameClient,
+    honorSmartResolutionConfirmed: Boolean? = null,
+    oplusPermissionMonitoringConfirmed: Boolean? = null,
+): Map<String, Any?> {
     val properties = systemProperties() + privilegedSystemProperties(privilege, permission)
     val activities = getSystemService(ActivityManager::class.java)
     val memory = runCatching { ActivityManager.MemoryInfo().also(activities::getMemoryInfo) }.getOrNull()
@@ -266,21 +276,30 @@ internal fun Context.environmentSnapshot(privilege: Privilege, permission: Permi
         ),
         "locale" to resources.configuration.locales[0].toLanguageTag(),
         "time_zone" to TimeZone.getDefault().id,
-        "permission" to linkedMapOf(
+        "permission" to linkedMapOf<String, Any?>(
             "privilege" to privilege.name.lowercase(), "state" to permission.name.lowercase(),
             "notifications" to runCatching { getSystemService(NotificationManager::class.java).areNotificationsEnabled() }.getOrNull(),
             "ignore_battery_optimizations" to runCatching {
                 getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
             }.getOrNull(),
             "background_restricted" to runCatching { activities.isBackgroundRestricted }.getOrNull(),
-        ),
+        ).apply {
+            properties["persist.sys.permission.enable"]?.let { put("oplus_permission_monitoring_prop", it) }
+        },
         "shizuku" to shizukuSnapshot(),
         "game" to linkedMapOf(
             "client" to client.id,
             "installed" to GameClient.entries.mapNotNull { it.packageName }.associateWith { packageVersion(it) },
         ),
         "last_exit" to lastProcessExitDescription(),
-    )
+    ).apply {
+        if (honorSmartResolutionConfirmed != null) {
+            put("honor_smart_resolution_confirmed", honorSmartResolutionConfirmed)
+        }
+        if (oplusPermissionMonitoringConfirmed != null) {
+            put("oplus_permission_monitoring_confirmed", oplusPermissionMonitoringConfirmed)
+        }
+    }
 }
 
 internal class FeedbackSources(
@@ -397,6 +416,15 @@ internal fun feedbackSummary(sources: FeedbackSources, frames: List<FeedbackFram
         appendLine("权限：${permission["privilege"]}（${permission["state"]}）；通知 ${permission["notifications"]}；" +
             "忽略电池优化 ${permission["ignore_battery_optimizations"]}；后台受限 ${permission["background_restricted"]}")
         appendLine("游戏：${game["client"]} · ${game["installed"]}")
+        (env["honor_smart_resolution_confirmed"] as? Boolean)?.let { confirmed ->
+            appendLine("荣耀智能分辨率：${if (confirmed) "已确认关闭" else "尚未确认关闭"}")
+        }
+        (env["oplus_permission_monitoring_confirmed"] as? Boolean)?.let { confirmed ->
+            appendLine("OPPO/一加/真我禁止权限监控：${if (confirmed) "已确认开启" else "尚未确认开启"}")
+        }
+        (permission["oplus_permission_monitoring_prop"] as? String)?.let { value ->
+            appendLine("persist.sys.permission.enable：$value")
+        }
         appendLine("Shizuku：${env["shizuku"]}")
         appendLine("${env["last_exit"]}")
         appendLine()
@@ -406,7 +434,8 @@ internal fun feedbackSummary(sources: FeedbackSources, frames: List<FeedbackFram
             appendLine("出错画面：${frames.size} 张，UID 已遮挡")
             for (frame in frames) {
                 val check = if (frame.ocr) "" else "（只遮了固定位置）"
-                appendLine("  ${frame.file.name} · 画面 ${time(frame.frameTime)} · 出错 ${time(frame.errorTime)} · ${frame.message}$check")
+                val source = if (frame.cached) "缓存画面" else "画面"
+                appendLine("  ${frame.file.name} · $source ${time(frame.frameTime)} · 出错 ${time(frame.errorTime)} · ${frame.message}$check")
             }
         }
         appendLine()

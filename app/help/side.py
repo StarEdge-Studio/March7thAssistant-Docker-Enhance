@@ -69,7 +69,7 @@ class DocItem(QWidget):
             painter.setBrush(QColor(c, c, c, 16 if self._selected else 9))
             painter.drawRoundedRect(QRectF(self.rect()), 5, 5)
         if self._selected:
-            painter.setBrush(accent(evernight))
+            painter.setBrush(brand(evernight))
             painter.drawRoundedRect(QRectF(0, self.height() / 2 - 8, 3, 16), 1.5, 1.5)
         self._icon.icon(color=text_color()).paint(painter, QRect(12, (self.height() - 16) // 2, 16, 16))
         badge_width = 0

@@ -2,8 +2,10 @@ package top.m7a.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.m7a.GameClient
+import top.m7a.Privilege
 import top.m7a.R
 
 class ErrorInfoTest {
@@ -21,6 +23,10 @@ class ErrorInfoTest {
         for (code in listOf("cloud_time_exhausted", "cloud_paid_time_disabled", "cloud_queue_timeout", "cloud_mobile_data_disabled")) {
             assertEquals(code, ErrorFix.SETTINGS, errorInfo(code)!!.fix)
         }
+        val floatingBall = checkNotNull(errorInfo("cloud_floating_ball"))
+        assertEquals(R.string.error_cloud_floating_ball_title, floatingBall.title)
+        assertEquals(R.string.error_cloud_floating_ball_advice, floatingBall.advice)
+        assertEquals(ErrorFix.NONE, floatingBall.fix)
         for (code in listOf("cloud_app_start_timeout", "cloud_time_unreadable", "cloud_app_input_unconfirmed")) {
             val info = errorInfo(code)!!
             assertEquals(code, R.string.error_cloud_start_title, info.title)
@@ -74,6 +80,27 @@ class ErrorInfoTest {
     }
 
     @Test
+    fun gameExitedShowsGuidanceAndAppearsInCommonErrors() {
+        val info = checkNotNull(errorInfo("game_exited"))
+        assertEquals(R.string.error_game_exited_title, info.title)
+        assertEquals(R.string.error_game_exited_advice, info.advice)
+        assertEquals(ErrorFix.LOGS, info.fix)
+        assertNull(info.additionalAdvice)
+        assertTrue("game_exited" in commonErrors)
+        assertEquals(commonErrors.size, commonErrors.map { checkNotNull(errorInfo(it)).title }.distinct().size)
+    }
+
+    @Test
+    fun disconnectedErrorPointsToAppSettingsAndAppearsInCommonErrors() {
+        val info = checkNotNull(errorInfo("disconnected"))
+        assertEquals(R.string.error_disconnected_title, info.title)
+        assertEquals(R.string.error_disconnected_advice, info.advice)
+        assertEquals(ErrorFix.APP_SETTINGS, info.fix)
+        assertNull(info.additionalAdvice)
+        assertTrue("disconnected" in commonErrors)
+    }
+
+    @Test
     fun knownDifferentErrorsDoNotShowSmartResolutionAdviceOnHonor() {
         val codes = listOf(
             "manual_action_required", "game_exited", "disconnected", "timeout",
@@ -83,5 +110,56 @@ class ErrorInfoTest {
             val info = checkNotNull(errorInfo(code, "HONOR", "HONOR"))
             assertNull(code, info.additionalAdvice)
         }
+    }
+
+    @Test
+    fun oplusShizukuStartupAndTouchFailuresIncludePermissionMonitoringAdvice() {
+        for ((brand, manufacturer) in listOf("OnePlus" to "OnePlus", "OPPO" to "OPPO", "realme" to "OPPO")) {
+            val touch = checkNotNull(errorInfo("touch_unresponsive", brand, manufacturer, privilege = Privilege.SHIZUKU))
+            assertEquals(R.string.error_touch_unresponsive_title, touch.title)
+            assertEquals(R.string.error_touch_unresponsive_advice, touch.advice)
+            assertEquals(ErrorFix.DEVELOPER_SETTINGS, touch.fix)
+            assertEquals(R.string.error_oplus_permission_monitoring_advice, touch.additionalAdvice)
+
+            val timeout = checkNotNull(errorInfo("game_start_timeout", brand, manufacturer, privilege = Privilege.SHIZUKU))
+            assertEquals(R.string.error_oplus_permission_monitoring_advice, timeout.additionalAdvice)
+
+            val cloudInput = checkNotNull(errorInfo("cloud_app_input_unconfirmed", brand, manufacturer, privilege = Privilege.SHIZUKU))
+            assertEquals(R.string.error_oplus_permission_monitoring_advice, cloudInput.additionalAdvice)
+
+            val cloudStart = checkNotNull(errorInfo("cloud_app_start_timeout", brand, manufacturer, privilege = Privilege.SHIZUKU))
+            assertEquals(R.string.error_oplus_permission_monitoring_advice, cloudStart.additionalAdvice)
+
+            val cloudTime = checkNotNull(errorInfo("cloud_time_unreadable", brand, manufacturer, privilege = Privilege.SHIZUKU))
+            assertNull(cloudTime.additionalAdvice)
+
+            val inject = checkNotNull(errorInfo("inject_denied", brand, manufacturer, privilege = Privilege.SHIZUKU))
+            assertEquals(ErrorFix.DEVELOPER_SETTINGS, inject.fix)
+        }
+
+        // Root 模式不给 Oplus 权限监控附加建议。
+        val rootTimeout = checkNotNull(errorInfo("game_start_timeout", "OnePlus", "OnePlus", privilege = Privilege.ROOT))
+        assertNull(rootTimeout.additionalAdvice)
+        val rootTouch = checkNotNull(errorInfo("touch_unresponsive", "OnePlus", "OnePlus", privilege = Privilege.ROOT))
+        assertEquals(ErrorFix.GUIDE, rootTouch.fix)
+        assertEquals(R.string.error_touch_unresponsive_brands_advice, rootTouch.additionalAdvice)
+    }
+
+    @Test
+    fun touchUnresponsiveAdaptsByBrandAndAppearsInCommonErrors() {
+        assertTrue("touch_unresponsive" in commonErrors)
+        assertEquals(commonErrors.size, commonErrors.map { checkNotNull(errorInfo(it)).title }.distinct().size)
+
+        val xiaomi = checkNotNull(errorInfo("touch_unresponsive", "Redmi", "Xiaomi", privilege = Privilege.SHIZUKU))
+        assertEquals(ErrorFix.DEVELOPER_SETTINGS, xiaomi.fix)
+        assertEquals(R.string.error_miui_security_settings_advice, xiaomi.additionalAdvice)
+
+        val honor = checkNotNull(errorInfo("touch_unresponsive", "HONOR", "HONOR", privilege = Privilege.SHIZUKU))
+        assertEquals(ErrorFix.GUIDE, honor.fix)
+        assertEquals(R.string.error_honor_smart_resolution_advice, honor.additionalAdvice)
+
+        val other = checkNotNull(errorInfo("touch_unresponsive", "vivo", "vivo", privilege = Privilege.SHIZUKU))
+        assertEquals(ErrorFix.GUIDE, other.fix)
+        assertEquals(R.string.error_touch_unresponsive_brands_advice, other.additionalAdvice)
     }
 }

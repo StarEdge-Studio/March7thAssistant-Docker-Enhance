@@ -4,7 +4,6 @@ import time
 
 import numpy as np
 import cv2
-from PIL import Image
 
 from module.automation import auto
 from module.automation.automation import screenshot_retry_timeout
@@ -23,7 +22,9 @@ from module.screen import screen
 from tasks.base.list_drag import changed_ratio, drag_list
 from tasks.base.task_steps import FATAL_GAME_ERRORS, GameRecoveryError
 from tasks.power.instance import Instance, TeamPresetUnavailable
-from tasks.power.battle import battle_speed_visible, ensure_double_speed
+from tasks.power.battle import (
+    battle_speed_visible, ensure_double_speed, classify_combat_button as classify_auto_button,
+)
 from tasks.power.policy import (
     remaining_plan,
     BATTLE_TIMEOUT, ENTRY_TIMEOUT, DEFEAT_RETRIES, CAVERN, CRIMSON_CALYX, ECHO, GOLDEN_CALYX,
@@ -51,6 +52,8 @@ INDEX_ROWS = (658 / 1920, 256 / 1080, 1095 / 1920, 679 / 1080)
 INSTANCE_ENTRY_LABELS = frozenset(("进入", "追踪", "传送"))
 INSTANCE_LIST_READY_TIMEOUT = 15
 INSTANCE_SEARCH_TIMEOUT = 180
+# 超过看门狗 10 秒停帧阈值，允许短暂卡顿恢复并触发一次虚拟屏焦点恢复与诊断取证。
+SCREENSHOT_TIMEOUT = 15
 ECHO_REWARDS = (884 / 1920, 327 / 1080, 101 / 1920, 60 / 1080)
 ECHO_PRACTICE_NOTICE = (410 / 1920, 493 / 1080, 1100 / 1920, 69 / 1080)
 DIALOG_CONFIRM = (990 / 1920, 665 / 1080, 460 / 1920, 80 / 1080)
@@ -62,7 +65,7 @@ CHALLENGE = (1392 / 1920, 950 / 1080, 461 / 1920, 76 / 1080)
 START_CHALLENGE = (1410 / 1920, 946 / 1080, 420 / 1920, 80 / 1080)
 MENU_TEAM = (1120 / 1920, 389 / 1080, 645 / 1920, 633 / 1080)
 BATTLE_CONTROLS = (1665 / 1920, 30 / 1080, 210 / 1920, 63 / 1080)
-ACTION_TYPES = frozenset(("单攻", "群攻", "扩散", "弹射", "强化", "妨害", "回复", "治疗", "防御", "支援", "召唤"))
+ACTION_TYPES = frozenset(("单攻", "群攻", "扩散", "弹射", "强化", "辅助", "妨害", "回复", "治疗", "防御", "支援", "召唤"))
 RESULT_TITLE = (754 / 1920, 109 / 1080, 411 / 1920, 253 / 1080)
 REPEAT = (1180 / 1920, 911 / 1080, 290 / 1920, 74 / 1080)
 EXIT = (414 / 1920, 906 / 1080, 1075 / 1920, 87 / 1080)
@@ -359,6 +362,9 @@ def _check_popup(*, fatal_disconnect=False):
 
 
 def _heal_teams():
+    log.info("锚点恢复功能暂时禁用")
+    return
+
     screen.change_to("main", max_recursion=1)
     _tap(170, 173)
     time.sleep(0.8)
@@ -428,7 +434,7 @@ def _clean_full_bag():
 def _exit_result(instance_screen):
     if not _click_text("退出关卡", EXIT):
         raise PowerError("未找到退出关卡按钮")
-    if not wait_until(lambda: any(screen.check_screen(target) for target in (instance_screen, "guide3", "main")), 25, 0.5):
+    if not wait_until(lambda: any(screen.check_screen(target) for target in (instance_screen, "guide3", "main")), 60, 0.5):
         raise PowerError("退出关卡后未回到副本、生存索引或主界面")
     time.sleep(0.5)
     return screen.current_screen
@@ -471,20 +477,6 @@ def _exit_defeat(instance_screen):
     raise PowerError("已确认战败，未能返回可操作界面")
 
 
-def classify_auto_button(pixels, glyph):
-    """同一枚半透明图标的金色和灰色状态，用图标内外的色差判断。"""
-    red, green, blue = np.moveaxis(pixels.astype(np.int16), -1, 0)
-    gold = (red >= 170) & (green >= 143) & (green - blue >= 32)
-    gold_share = gold[glyph].mean()
-    contrast = np.median((green - blue)[glyph]) - np.median((green - blue)[~glyph])
-    if gold_share - gold[~glyph].mean() >= 0.30 and contrast >= 20:
-        return True
-    if gold_share < 0.15 and abs(contrast) < 22:
-        if np.median(green[glyph]) - np.median(green[~glyph]) >= 35:
-            return False
-    return None
-
-
 def _manual_turn_snapshot():
     """同一帧内确认手动指令，并保留行动条和敌方血条用于核对进度。"""
     frame, _, _ = auto.take_screenshot()
@@ -525,7 +517,7 @@ def _turn_progress_snapshot():
     return _battle_progress(frame)
 
 
-def _observe_battle(glyph, *, allow_team, check_popups):
+def _observe_battle(*, allow_team, check_popups):
     if auto.find_element(f"{IMAGES}/victory.png", "image", 0.88, crop=RESULT_TITLE):
         return "victory", None
     if check_popups:
@@ -534,8 +526,8 @@ def _observe_battle(glyph, *, allow_team, check_popups):
         _check_popup()
     if auto.find_element(f"{IMAGES}/pause.png", "image", 0.86, crop=BATTLE_CONTROLS):
         # 裁剪范围内原生 720p 图标的相对位置。
-        pixels = np.asarray(auto.screenshot.convert("RGB"))[7:32, 18:59]
-        return "battle", classify_auto_button(pixels, glyph)
+        pixels = np.asarray(auto.screenshot.convert("RGB"))[2:38, 3:73]
+        return "battle", classify_auto_button(pixels)
     if allow_team and auto.find_element("开始挑战", "text", crop=START_CHALLENGE):
         return "team", None
     try:
@@ -548,17 +540,16 @@ def _observe_battle(glyph, *, allow_team, check_popups):
     if speed_visible:
         # 暂停图标也会被背景影响；倍速控件可以独立确认战斗 HUD。
         auto.take_screenshot(crop=BATTLE_CONTROLS)
-        pixels = np.asarray(auto.screenshot.convert("RGB"))[7:32, 18:59]
-        return "battle", classify_auto_button(pixels, glyph)
+        pixels = np.asarray(auto.screenshot.convert("RGB"))[2:38, 3:73]
+        return "battle", classify_auto_button(pixels)
     return None, None
 
 
 def _wait_battle(*, repeated=False, instance_screen="calyx", verify_team=False):
-    with Image.open(f"{IMAGES}/auto_glyph.png") as image:
-        glyph = np.asarray(image.convert("L")) > 0
     deadline = time.monotonic() + ENTRY_TIMEOUT
     detect_auto = game_option_enabled(cfg, "auto_battle_detect_enable")
     speed_confirmed = False
+    speed_clicks = 0
     next_speed_check = 0.0
     left_result = not repeated
     saw_battle = False
@@ -582,13 +573,19 @@ def _wait_battle(*, repeated=False, instance_screen="calyx", verify_team=False):
         next_auto_click = sent_at + 5
         next_manual_check = next_auto_click
 
+    def speed_sent(sent_at):
+        nonlocal speed_clicks, next_speed_check
+        speed_clicks += 1
+        next_speed_check = sent_at + 8
+        log.info("已点按触屏二倍速按钮")
+
     while time.monotonic() < deadline:
         pause_ctl.checkpoint()
         check_popups = time.monotonic() >= next_popup_check
         manual_off = False
         try:
             with limit_input_deadline(deadline), screenshot_retry_timeout(min(3, max(0, deadline - time.monotonic()))):
-                state, status = _observe_battle(glyph, allow_team=not saw_battle and instance_screen != "ornament",
+                state, status = _observe_battle(allow_team=not saw_battle and instance_screen != "ornament",
                                                 check_popups=check_popups)
                 if manual_reference is not None and state in (None, "battle") and status is not True:
                     # 两次 OCR 之间也核对进度，避免连续行动恰好在采样时回到相似画面。
@@ -654,10 +651,13 @@ def _wait_battle(*, repeated=False, instance_screen="calyx", verify_team=False):
             if not saw_battle:
                 saw_battle = True
                 deadline = time.monotonic() + BATTLE_TIMEOUT
-            if detect_auto and not speed_confirmed and time.monotonic() >= next_speed_check:
+            if detect_auto and not speed_confirmed and speed_clicks < 3 and time.monotonic() >= next_speed_check:
                 try:
-                    with limit_input_deadline(deadline), screenshot_retry_timeout(min(3, max(0, deadline - time.monotonic()))):
-                        speed_confirmed = ensure_double_speed(auto)
+                    with (observe_input_dispatch(speed_sent, deadline=deadline),
+                          screenshot_retry_timeout(min(3, max(0, deadline - time.monotonic())))):
+                        speed_confirmed = ensure_double_speed(auto, touch=True)
+                    if speed_confirmed:
+                        log.info("已确认触屏二倍速开启")
                 except AdbError as error:
                     if error.code not in TRANSIENT_FRAME_ERRORS:
                         raise
@@ -666,7 +666,9 @@ def _wait_battle(*, repeated=False, instance_screen="calyx", verify_team=False):
                     raise
                 except Exception as error:
                     log.warning(f"暂时无法检测战斗倍速，继续等待本场结算：{error}")
-                next_speed_check = time.monotonic() + 3
+                next_speed_check = max(next_speed_check, time.monotonic() + 3)
+                if speed_clicks == 3 and not speed_confirmed:
+                    log.warning("二倍速点按已达 3 次上限，按当前速度继续战斗")
             if detect_auto:
                 off_frames = off_frames + 1 if status is False else 0
                 if status is True:
@@ -873,7 +875,7 @@ def _run_batches(instance_type, name, planned, balance, *, borrow_for_daily=Fals
 
     exit_screen = _exit_result(instance_screen) if previous else None
     if exit_screen != "main":
-        screen.change_to("main", max_recursion=1)
+        screen.change_to("main", max_recursion=3)
 
 
 def run_weekly_echo(*, borrow_for_daily=False):
@@ -893,7 +895,7 @@ def run_weekly_echo(*, borrow_for_daily=False):
             log.warning(f"获取培养目标副本失败，使用配置的副本：{error}")
     if name == "无":
         return True
-    with screenshot_retry_timeout(5):
+    with screenshot_retry_timeout(SCREENSHOT_TIMEOUT):
         try:
             if name not in get_raw_instance_names()[ECHO]:
                 raise PowerError("未配置有效的历战余响副本名称")
@@ -952,7 +954,7 @@ def run(*, borrow_for_daily=False, on_summary=None):
         remaining = power
 
     log.hr("开始触屏清体力", 0)
-    with screenshot_retry_timeout(5):
+    with screenshot_retry_timeout(SCREENSHOT_TIMEOUT):
         try:
             succeeded = _run(borrow_for_daily, record_settlement if on_summary is not None else None)
         except PowerError as error:

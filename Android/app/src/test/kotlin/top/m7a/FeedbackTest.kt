@@ -66,7 +66,30 @@ class FeedbackTest {
         assertEquals(10L, frames.single().frameTime)
         assertEquals("邮件失败", frames.single().message)
         assertTrue(frames.single().ocr)
+        assertFalse(frames.single().cached)
         assertEquals(emptyList<FeedbackFrame>(), readFeedbackFrames(folder.newFolder("empty")))
+    }
+
+    @Test
+    fun cachedFrameKeepsItsTimeAndSourceInTheReportAndFeedbackZip() {
+        val sources = sources()
+        val frame = sources.frames.single()
+        File(frame.file.parentFile, "frames.json").writeText(
+            """[{"file":"error-1.png","error_time":101000,"frame_time":1000,"message":"邮件失败","ocr":false,"cached":true}]"""
+        )
+        val cached = readFeedbackFrames(frame.file.parentFile!!).single()
+        assertTrue(cached.cached)
+        assertEquals(true, cached.indexEntry()["cached"])
+        assertEquals(1000L, cached.indexEntry()["frame_time"])
+        assertEquals(101000L, cached.indexEntry()["error_time"])
+
+        val output = ByteArrayOutputStream()
+        val withCache = FeedbackSources(sources.record, sources.runLog, sources.diagnostics, listOf(cached), sources.environment, sources.settings)
+        writeFeedbackZip(output, withCache, true, now = 0, zone = ZoneId.of("Asia/Shanghai"))
+        val entries = unzip(output.toByteArray())
+        assertTrue(entries.getValue("summary.txt").decodeToString().contains("缓存画面 1970-01-01 08:00:01"))
+        val index = Json.decode(entries.getValue("frames/frames.json").decodeToString()) as List<*>
+        assertEquals(true, (index.single() as Map<*, *>)["cached"])
     }
 
     @Test
@@ -190,5 +213,53 @@ class FeedbackTest {
         assertTrue(text.endsWith("第 50 行\n"))
         assertFalse(text.contains("第 1 行"))
         assertTrue(text.lines().drop(1).filter { it.isNotEmpty() }.all { it.matches(Regex("第 [0-9]+ 行")) })
+    }
+
+    @Test
+    fun feedbackSummaryIncludesHonorSmartResolutionOnlyWhenPresent() {
+        val log = folder.newFile("honor.log").apply { writeText("[12:00:00 INFO APP -] test\n") }
+        fun summaryFor(env: Map<String, Any?>): String {
+            val out = ByteArrayOutputStream()
+            writeFeedbackZip(out, FeedbackSources(null, log, emptyList(), emptyList(), env, "{}"), false, now = 0)
+            return unzip(out.toByteArray()).getValue("summary.txt").decodeToString()
+        }
+
+        assertFalse(summaryFor(emptyMap()).contains("荣耀智能分辨率"))
+        assertTrue(summaryFor(mapOf("honor_smart_resolution_confirmed" to false)).contains("荣耀智能分辨率：尚未确认关闭"))
+        assertTrue(summaryFor(mapOf("honor_smart_resolution_confirmed" to true)).contains("荣耀智能分辨率：已确认关闭"))
+    }
+
+    @Test
+    fun parsesOplusPermissionPropertyAndIncludesItInFeedbackSummaryWithoutPollutingRomLabel() {
+        val parsed = parseSystemProperties(
+            sequenceOf(
+                "[ro.build.version.oplusrom]: [V16.0.0]",
+                "[persist.sys.permission.enable]: [true]",
+                "[persist.sys.other]: [ignored]",
+            )
+        )
+        assertEquals(
+            mapOf("ro.build.version.oplusrom" to "V16.0.0", "persist.sys.permission.enable" to "true"),
+            parsed,
+        )
+        assertEquals("ColorOS 16.0.0", romLabel(parsed, "OnePlus"))
+
+        val log = folder.newFile("oplus.log").apply { writeText("[12:00:00 INFO APP -] test\n") }
+        fun summaryFor(env: Map<String, Any?>): String {
+            val out = ByteArrayOutputStream()
+            writeFeedbackZip(out, FeedbackSources(null, log, emptyList(), emptyList(), env, "{}"), false, now = 0)
+            return unzip(out.toByteArray()).getValue("summary.txt").decodeToString()
+        }
+
+        assertFalse(summaryFor(emptyMap()).contains("OPPO/一加/真我禁止权限监控"))
+        val text = summaryFor(
+            mapOf(
+                "oplus_permission_monitoring_confirmed" to false,
+                "permission" to mapOf("oplus_permission_monitoring_prop" to "true"),
+            )
+        )
+        assertTrue(text.contains("OPPO/一加/真我禁止权限监控：尚未确认开启"))
+        assertTrue(text.contains("persist.sys.permission.enable：true"))
+        assertTrue(summaryFor(mapOf("oplus_permission_monitoring_confirmed" to true)).contains("OPPO/一加/真我禁止权限监控：已确认开启"))
     }
 }

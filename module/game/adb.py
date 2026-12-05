@@ -78,6 +78,8 @@ class AdbGameController(GameControllerBase):
         self._game_display_id = None
         self._watching = False
         self._sdk_window = False
+        self._sdk_window_event = None
+        self._sdk_recovery = None
         self._moving = False
         self._landscape = False
         self._failure = None
@@ -90,6 +92,12 @@ class AdbGameController(GameControllerBase):
         self._min_seq = 0
         self._input_ns = None
         self._frame_times = deque(maxlen=20)
+        self._interactive = True
+        self._keyguard_locked = False
+        self._wake_tripped = False
+        self._focus_recovery_epoch = 0
+        self._last_evidence_at = None
+        self._last_evidence_seq = None
 
     @property
     def game_client(self):
@@ -102,6 +110,10 @@ class AdbGameController(GameControllerBase):
     @property
     def frame_sequence(self):
         return self._frame_seq
+
+    @property
+    def focus_recovery_epoch(self):
+        return self._focus_recovery_epoch
 
     @property
     def events(self):
@@ -160,6 +172,8 @@ class AdbGameController(GameControllerBase):
 
     def _record_event(self, event):
         name = event["event"]
+        if name == "game_exited" and "game_exit_diagnostics" in self.service_features():
+            event = dict(event, diagnostics=self._game_exit_diagnostics(event))
         self._events.append(event)
         if name == "focus_recovery_needed":
             if event.get("reason") == "move_back":
@@ -173,12 +187,31 @@ class AdbGameController(GameControllerBase):
         if name == "watchdog_started":
             self._game_display_id = (event.get("task") or {}).get("display_id")
             self._sdk_window = bool(event.get("sdk_window"))
+            self._sdk_window_event = event if self._sdk_window else None
+            if "interactive" in event:
+                self._interactive = bool(event["interactive"])
+            if "keyguard_locked" in event:
+                self._keyguard_locked = bool(event["keyguard_locked"])
+        elif name == "device_state":
+            if "interactive" in event:
+                self._interactive = bool(event["interactive"])
+            if "keyguard_locked" in event:
+                self._keyguard_locked = bool(event["keyguard_locked"])
+        elif name == "device_wake":
+            if event.get("tripped"):
+                self._wake_tripped = True
+            if "keyguard_locked" in event:
+                self._keyguard_locked = bool(event["keyguard_locked"])
+            if event.get("interactive_after"):
+                self._interactive = True
+                self._min_seq = max(self._min_seq, event.get("frame_seq", 0) + 1, self._frame_seq + 1)
         elif name == "task_display_changed":
             self._game_display_id = event.get("to")
             if self._game_display_id != self._display_id:
                 self._moving = False
         elif name in ("sdk_window_shown", "sdk_window_gone"):
             self._sdk_window = name == "sdk_window_shown"
+            self._sdk_window_event = event if self._sdk_window else None
         elif name == "move_back_started":
             self._moving = True
         elif name in ("move_back_succeeded", "move_back_frame_timeout", "move_back_failed"):
@@ -190,13 +223,35 @@ class AdbGameController(GameControllerBase):
             elif event.get("final"):
                 self._failure = AdbError("move_back_failed", tr("游戏未能回到目标 Android 屏幕，请结束游戏后重试"))
         elif name == "manual_action_required":
-            self._failure = AdbError(name, tr("游戏需要手动登录，请在 Android 实体屏或模拟器中完成登录后重试"))
+            message = ("游戏退出确认未能自动取消，任务已中断，请取消退出后重新运行"
+                       if (self._sdk_recovery is not None and self._sdk_recovery.recognized
+                           and self._sdk_window_event is not None
+                           and self._sdk_recovery.window == self._sdk_window_event.get("event_seq"))
+                       else "游戏需要手动登录，请在 Android 实体屏或模拟器中完成登录后重试")
+            self._failure = AdbError(name, tr(message))
         elif name == "game_exited" and (self._startup is None or not self._startup.saw_task):
             self._failure = AdbError(name, tr("Android 游戏进程已退出，请检查游戏与设备的后台设置后重试"))
         if (self._startup is not None and name in {"watchdog_started", "task_display_changed"}
                 and self._game_display_id is not None):
             self._startup.saw_task = True
             self._startup.missing_since_ms = None
+
+    def _game_exit_diagnostics(self, event):
+        """只补充证据，不把诊断失败变成新的任务失败，也不根据推断继续发送输入。"""
+        pause_ctl.check_stop()
+        try:
+            response, _ = self._service.request("game_exit_diagnostics", event_seq=event["event_seq"],
+                                                timeout_ms=1500, timeout=2)
+            pause_ctl.check_stop()
+            diagnostics = response.get("diagnostics")
+            if not isinstance(diagnostics, dict):
+                raise ValueError("设备端没有返回游戏退出诊断")
+            return diagnostics
+        except RunStopRequested:
+            raise
+        except Exception as error:
+            pause_ctl.check_stop()
+            return {"status": "unavailable", "error": str(error)[:500]}
 
     def _poll_events(self, *, force=False, startup=False, frame_health=False, timeout=None):
         if not self._watching or (not force and time.monotonic() - self._last_event_poll < 0.35):
@@ -253,11 +308,10 @@ class AdbGameController(GameControllerBase):
         return event.get("display_id") == self._display_id and event.get("task_id") == task.get("task_id")
 
     def recover_display_focus(self, snapshot, reason, deadline):
-        """模拟器和 Android 12 真机共用一次恢复操作；每次故障的次数由健康监测管理。"""
+        """模拟器和各版本 Android 真机虚拟屏共用一次恢复操作；每次故障的次数由健康监测管理。"""
         with self._lock:
             environment = self._environment
-            if (environment is None or (environment.sdk not in (31, 32) and not environment.virtual_auto_focus)
-                    or not self._display_id
+            if (environment is None or not self._display_id
                     or "display_focus_recovery" not in self._service.client.hello.get("features", ())):
                 return False
             remaining = deadline - time.monotonic()
@@ -296,10 +350,11 @@ class AdbGameController(GameControllerBase):
                 self.log_debug(f"ADB 虚拟屏焦点恢复结果：{report}")
                 injection = report.get("injection") or {}
                 if any((injection.get(key) or "").startswith("inject_denied:") for key in ("down_error", "cancel_error")):
-                    raise AdbError("inject_denied", tr("Android 拒绝触摸注入，请检查 USB 调试（安全设置）是否开启"))
+                    raise AdbError("inject_denied", tr("Android 拒绝触摸注入，请检查开发者选项中的「USB 调试（安全设置）」「禁止权限监控」等模拟点击相关开关是否开启"))
                 if report.get("attempted"):
                     # 本次截图在恢复输入之前取得，交回任务前必须跨过新的帧边界。
                     self._min_seq = max(self._min_seq, snapshot["frame"]["seq"] + 1, self._frame_seq + 1)
+                    self._focus_recovery_epoch += 1
                     self.log_warning("后台虚拟屏画面持续异常，已尝试一次焦点恢复，继续等待游戏画面")
                     return "requested"
                 # 取证或等待输入锁期间恢复出帧、切换页面或锁屏，不能用过期的黑帧立即判失败。
@@ -316,16 +371,23 @@ class AdbGameController(GameControllerBase):
             except Exception as error:
                 self.log_debug(f"ADB 虚拟屏焦点恢复不可用：{error}")
             # apply 可能已经执行，只是回执迟到。保持新帧边界并观察，不重发输入。
-            return "uncertain" if apply_sent else None
+            if apply_sent:
+                self._focus_recovery_epoch += 1
+                return "uncertain"
+            return None
 
-    def log_startup_evidence(self, deadline):
+    def log_startup_evidence(self, deadline, *, min_remaining=8):
         """已判定故障后再读系统窗口和 SurfaceFlinger；取证失败仍返回原故障。"""
         remaining = deadline - time.monotonic()
-        if remaining < 8:
+        if remaining < min_remaining:
             return
+        timeout = min(8.0, remaining)
         try:
             with self._lock:
-                result, _ = self._call("startup_evidence", timeout=8)
+                self._last_evidence_at = time.monotonic()
+                self._last_evidence_seq = self._frame_seq
+                params = {"timeout_ms": max(500, int(timeout * 1000))} if timeout < 8.0 else {}
+                result, _ = self._call("startup_evidence", timeout=timeout, **params)
             for layer, fields in result.get("game_layers", {}).items():
                 self.log_debug(f"ADB SurfaceFlinger {layer} {fields}")
             for key, value in result.items():
@@ -335,6 +397,19 @@ class AdbGameController(GameControllerBase):
                 self.log_debug("ADB SurfaceFlinger 未取得游戏图层的 buffer 信息")
         except Exception as error:
             self.log_debug(f"ADB 虚拟屏系统诊断不可用：{error}")
+
+    def log_frame_timeout_evidence(self, timeout=5.0):
+        """运行期因停帧或黑帧中止前补采一次系统证据；短时间内对同一帧已采过则跳过。"""
+        with self._lock:
+            if self._service is None or self._failure is not None or not self._display_id:
+                return
+            features = self._service.client.hello.get("features", ())
+            if "startup_snapshot" not in features and "display_focus_recovery" not in features:
+                return
+            if (self._last_evidence_at is not None and self._last_evidence_seq == self._frame_seq
+                    and time.monotonic() - self._last_evidence_at < 8):
+                return
+        self.log_startup_evidence(time.monotonic() + timeout, min_remaining=1.0)
 
     def get_runtime_status(self) -> AdbRuntimeStatus:
         """查询本进程的会话。未连接时不启动服务，连接故障通过 error_code 返回。"""
@@ -528,6 +603,15 @@ class AdbGameController(GameControllerBase):
         if self._on_event is not None:
             self._on_event({"event": "cloud_state", "state": state, "progress": progress})
 
+    def report_startup_input_unresponsive(self, taps, elapsed_seconds):
+        """启动阶段连续点按标题仍无响应时通知安卓 App 提前提示用户排查。"""
+        if self._on_event is not None:
+            self._on_event({
+                "event": "startup_input_unresponsive",
+                "taps": int(taps),
+                "elapsed_seconds": round(float(elapsed_seconds), 1),
+            })
+
     def run_script(self) -> bool:
         self.script_path = self.cfg.script_path
         return super().run_script()
@@ -563,6 +647,41 @@ class AdbGameController(GameControllerBase):
             self._watching and self._game_display_id != self._display_id
         ))
 
+    def _ensure_awake(self, deadline, reason):
+        """任务进行中检测到息屏时请求设备端唤醒，仅在服务端声明 auto_wake 时启用。"""
+        if self._display_id is None or "auto_wake" not in self.service_features():
+            return False
+        if self._wake_tripped:
+            raise AdbError("device_asleep", tr("设备反复熄屏，自动唤醒已熔断，请点亮屏幕并检查息屏设置后重试"))
+        now = time.monotonic()
+        budget = 4.5 if deadline is None else min(4.5, deadline - now)
+        if budget <= 0:
+            raise AdbError("device_asleep", tr("设备已息屏，自动唤醒超出操作时限"))
+        pause_ctl.check_stop()
+        timeout_ms = max(500, min(4000, int(budget * 1000)))
+        rpc_timeout = max(1.0, timeout_ms / 1000 + 0.5)
+        try:
+            response, _ = self._call("wake", timeout=rpc_timeout, timeout_ms=timeout_ms, reason=reason)
+        except AdbError as error:
+            if error.code in {"device_asleep", "timeout"}:
+                raise AdbError("device_asleep", tr("设备已息屏且自动唤醒失败，请点亮屏幕后重试")) from error
+            raise
+        pause_ctl.check_stop()
+        self._poll_events(force=True)
+        if response.get("tripped"):
+            self._wake_tripped = True
+        interactive = bool(response.get("interactive"))
+        keyguard_locked = bool(response.get("keyguard_locked"))
+        self._interactive = interactive
+        self._keyguard_locked = keyguard_locked
+        if not interactive:
+            raise AdbError("device_asleep", tr("设备已息屏且自动唤醒失败，请点亮屏幕后重试"))
+        self._min_seq = max(self._min_seq, response.get("frame_seq", 0) + 1, self._frame_seq + 1)
+        sdk = getattr(self._environment, "sdk", 33) if self._environment is not None else 33
+        if keyguard_locked and (self._display_id == 0 or sdk < 33):
+            raise AdbError("keyguard_locked", tr("设备已点亮但仍处于锁屏界面，请解锁后重试"))
+        return True
+
     def _emulator_game_has_focus(self) -> bool:
         status, _ = self._call("status")
         task = status["watchdog"].get("task") or {}
@@ -577,7 +696,7 @@ class AdbGameController(GameControllerBase):
             raise
 
     def send_input(self, command, *, timeout=4, **params):
-        from module.automation.input_base import begin_input_dispatch
+        from module.automation.input_base import begin_input_dispatch, input_deadline
 
         with self._lock:
             action = params.get("action")
@@ -589,6 +708,12 @@ class AdbGameController(GameControllerBase):
                 if self._display_id is None:
                     raise AdbError("no_display", tr("ADB 尚未准备游戏画面，请先启动游戏"))
                 self._poll_events()
+                if self._interactive is False and "auto_wake" in self.service_features():
+                    now = time.monotonic()
+                    deadline = min(v for v in (input_deadline.get(), now + 4.5) if v is not None)
+                    self._ensure_awake(deadline, reason=f"send_input:{command}")
+                    # 经历过息屏唤醒，绝不复用息屏前的旧坐标继续点击。
+                    return False
                 if not self._display_available():
                     return False
                 if self._display_id == 0 and not (self._landscape and self._emulator_game_has_focus()):
@@ -608,8 +733,15 @@ class AdbGameController(GameControllerBase):
             except AdbError as error:
                 if error.code in _TEMPORARY_INPUT_ERRORS:
                     return False
+                if error.code == "device_asleep" and action != "up" and "auto_wake" in self.service_features():
+                    self._interactive = False
+                    now = time.monotonic()
+                    deadline = min(v for v in (input_deadline.get(), now + 4.5) if v is not None)
+                    self._ensure_awake(deadline, reason=f"send_input_race:{command}")
+                    # 唤醒成功也返回 False，强制上层重新截屏再定位点击。
+                    return False
                 if error.code == "inject_denied":
-                    raise AdbError(error.code, tr("Android 拒绝触摸注入，请检查 USB 调试（安全设置）是否开启")) from error
+                    raise AdbError(error.code, tr("Android 拒绝触摸注入，请检查开发者选项中的「USB 调试（安全设置）」「禁止权限监控」等模拟点击相关开关是否开启")) from error
                 raise
             finally:
                 if action == "up":
@@ -623,7 +755,8 @@ class AdbGameController(GameControllerBase):
                 self._min_seq = max(self._min_seq, self._frame_seq + 1)
             return True
 
-    def capture_frame(self, crop=(0, 0, 1, 1), *, prefer_frame=True, fresh=False, health_deadline=None) -> FrameCapture:
+    def capture_frame(self, crop=(0, 0, 1, 1), *, prefer_frame=True, fresh=False, health_deadline=None,
+                      capture_deadline=None) -> FrameCapture:
         """截图等待暂时无帧时返回 False，断线和登录中断立即抛出 AdbError。"""
         with self._lock:
             if self._failure:
@@ -631,6 +764,21 @@ class AdbGameController(GameControllerBase):
             if self._display_id is None:
                 raise AdbError("no_display", tr("ADB 尚未准备游戏画面，请先启动游戏"))
             self._poll_events()
+            if self._interactive is False and "auto_wake" in self.service_features():
+                from module.automation.input_base import input_deadline
+                now = time.monotonic()
+                deadline = min(v for v in (capture_deadline, health_deadline, input_deadline.get(), now + 4.5)
+                               if v is not None)
+                self._ensure_awake(deadline, reason="capture_frame")
+            if (self._sdk_window and self._display_id and self._game_display_id == self._display_id
+                    and "sdk_exit_recovery" in self.service_features()):
+                from module.automation.input_base import input_deadline
+                from module.game.adb_sdk import SdkExitRecovery
+                if self._sdk_recovery is None:
+                    self._sdk_recovery = SdkExitRecovery()
+                deadline = min(value for value in (capture_deadline, health_deadline, input_deadline.get(),
+                                                   time.monotonic() + 15) if value is not None)
+                self._sdk_recovery.recover(self, deadline)
             pixels = _pixel_crop(crop)
             if not self._display_available():
                 result = False
@@ -640,13 +788,15 @@ class AdbGameController(GameControllerBase):
                 result = self._capture_virtual(pixels, fresh)
             self._poll_events()
             frame = False
-            if result and self._display_available():
+            if result and self._display_available() and (self._interactive or "auto_wake" not in self.service_features()):
                 seq, image = result
                 if seq >= self._min_seq:
                     if seq > self._frame_seq:
                         self._frame_seq = seq
                         self._frame_times.append(time.monotonic())
                     frame = image, pixels, 1
+                    if self._sdk_recovery is not None:
+                        self._sdk_recovery.confirm_frame(self)
             features = self._service.client.hello.get("features", ())
             if self._display_id and self._watching and (health_deadline is not None or "display_focus_recovery" in features):
                 from module.automation.input_base import input_deadline
@@ -661,11 +811,38 @@ class AdbGameController(GameControllerBase):
                     return False
             return frame
 
-    def _capture_virtual(self, pixels, fresh):
-        min_seq = max(self._min_seq, self._frame_seq + 1 if fresh else self._frame_seq)
-        params = {} if self._input_ns is None else {"after_ns": self._input_ns}
+    def capture_error_frame(self, timeout=2.0) -> FrameCapture:
+        """限时读取报错现场的虚拟屏整帧，不唤醒设备、不恢复界面，也不发送输入。"""
+        deadline = time.monotonic() + max(0.0, timeout)
+        if not self._lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            return False
         try:
-            header, payload = self._call("frame", min_seq=min_seq, timeout_ms=1000,
+            if not self._display_id or time.monotonic() >= deadline:
+                return False
+            pixels = (0, 0, *RESOLUTION)
+            result = self._capture_virtual(pixels, fresh=True, deadline=deadline)
+            if not result or time.monotonic() >= deadline:
+                return False
+            return result[1], pixels, 1
+        finally:
+            self._lock.release()
+
+    def _capture_virtual(self, pixels, fresh, *, deadline=None, min_seq=0, after_input=True):
+        min_seq = max(min_seq, self._min_seq if after_input else 0,
+                      self._frame_seq + 1 if fresh else self._frame_seq)
+        params = {} if self._input_ns is None or not after_input else {"after_ns": self._input_ns}
+        timeout_ms = 1000
+        rpc_timeout = 4.0
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            rpc_timeout = min(4.0, remaining)
+            params["timeout"] = rpc_timeout
+            timeout_ms = min(1000, max(1, int(remaining * 1000)))
+        started = time.monotonic()
+        try:
+            header, payload = self._call("frame", min_seq=min_seq, timeout_ms=timeout_ms,
                                          crop=list(pixels), encoding="rgb", **params)
         except AdbError as error:
             if error.code == "timeout":
@@ -679,13 +856,21 @@ class AdbGameController(GameControllerBase):
             raise AdbError("invalid_response", tr("ADB 设备端服务返回了无效的帧"))
         if seq < min_seq or stale:
             raise AdbError("invalid_response", tr("ADB 设备端服务返回了无效的帧"), frame_only=True)
-        if self._input_ns is not None:
+        if after_input and self._input_ns is not None:
             comparable = header.get("timestamp_comparable")
             image_ns = header.get("image_ns")
             if type(comparable) is not bool or type(image_ns) is not int:
                 raise AdbError("invalid_response", tr("ADB 设备端服务返回了无效的帧"))
             if not comparable or image_ns <= self._input_ns:
                 raise AdbError("invalid_response", tr("ADB 设备端服务返回了输入前的帧"), frame_only=True)
+        now = time.monotonic()
+        elapsed = now - started
+        if elapsed > rpc_timeout:
+            # 进程经历过冻结或长时停顿才读回已缓冲的旧帧，放弃本帧由下次循环重新核对状态并取新图。
+            self.log_warning(f"ADB 虚拟屏取帧耗时异常（{elapsed:.1f}s > {rpc_timeout:.1f}s），已丢弃可能过期的画面")
+            return False
+        if deadline is not None and now >= deadline:
+            return False
         return seq, Image.frombytes("RGB", pixels[2:], bytes(payload))
 
     def _capture_emulator(self, pixels):

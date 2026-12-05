@@ -61,12 +61,23 @@ data class TaskState(
     /** 本轮云·星穹铁道的启动阶段和最新排队进度（Python 记录的原文），不是云游戏时为空。 */
     val cloudStage: CloudStage? = null,
     val cloudProgress: String? = null,
+    /** 进入「等待游戏就绪」阶段的 elapsedRealtime 毫秒时间戳，供首页 3 分钟慢启动轻提示计时。 */
+    val waitingForGameSince: Long? = null,
+    /** 启动阶段连续多次点按标题界面仍无响应，供首页提前显示排查提示。 */
+    val startupInputUnresponsive: Boolean = false,
+    /** 仅荣耀设备未确认关闭「智能分辨率」且本轮触发异常时为真，界面据此弹出强确认提示。 */
+    val honorSmartResolutionPrompt: Boolean = false,
+    /** 仅 OPPO / 一加 / 真我设备 Shizuku 模式未确认开启「禁止权限监控」且本轮触发异常时为真。 */
+    val oplusPermissionMonitoringPrompt: Boolean = false,
 ) {
     val busy: Boolean
         get() = service == ServiceState.RECOVERING || phase in setOf(
             TaskPhase.PREPARING, TaskPhase.WAITING_FOR_GAME, TaskPhase.RUNNING, TaskPhase.STOPPING, TaskPhase.CLEANING
         )
 }
+
+internal fun shouldReportDeviceDiagnostic(disconnectReported: Boolean, closeFailed: Boolean, taskResult: String): Boolean =
+    disconnectReported || closeFailed || taskResult == "device_asleep"
 
 internal class TaskCleanup(private val onUnconfirmed: (Throwable) -> Unit) {
     var confirmed = true
@@ -103,6 +114,9 @@ class TaskController private constructor(private val context: Context) {
     private val diagnostics = RunDiagnostics(context.filesDir)
     private val tracebackFallback = context.getString(R.string.logs_traceback_summary)
     private val logLock = Any()
+    // 可见状态与日志共用锁，任务开始时也读取同一份状态。
+    private var appVisible = false
+    private var backgroundSince: Long? = null
     // 偏好键与早期版本不同名，旧键留在文件里也不会被读到。
     private val stateData = MutableStateFlow(
         TaskState(
@@ -165,6 +179,28 @@ class TaskController private constructor(private val context: Context) {
 
     fun refreshPermission() {
         stateData.update { checkedPermission(it) }
+    }
+
+    internal fun appVisibilityChanged(visible: Boolean) {
+        val timeMs = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        synchronized(logLock) {
+            if (appVisible == visible) return
+            val backgroundMs = if (visible) backgroundSince?.let { (elapsed - it).coerceAtLeast(0) } else null
+            appVisible = visible
+            backgroundSince = if (visible) null else elapsed
+            // 空闲时只更新可见状态，避免把打开历史日志的动作写进上一轮报告。
+            if (active?.record == null || !state.value.busy) return
+            val event = if (visible) {
+                "应用返回前台" + (backgroundMs?.let { "，后台停留 ${it / 1000} 秒" } ?: "")
+            } else "应用进入后台"
+            val snapshot = state.value
+            val step = snapshot.steps.firstOrNull { it.status == StepStatus.RUNNING }?.let { "，当前步骤：${it.name}" } ?: ""
+            appendLog(logEntry(
+                timeMs, LogLevel.INFO, LogCategory.APP,
+                "$event，任务状态：${context.getString(snapshot.phase.label)}$step",
+            ))
+        }
     }
 
     private fun checkedPermission(state: TaskState, privilege: Privilege = state.privilege): TaskState {
@@ -260,7 +296,8 @@ class TaskController private constructor(private val context: Context) {
         stateData.update {
             it.copy(
                 phase = TaskPhase.PREPARING, game = GameState.OFF, errorCode = null, summary = null, steps = steps,
-                cloudStage = null, cloudProgress = null,
+                cloudStage = null, cloudProgress = null, waitingForGameSince = null,
+                startupInputUnresponsive = false, honorSmartResolutionPrompt = false, oplusPermissionMonitoringPrompt = false,
             )
         }
         return try {
@@ -275,15 +312,42 @@ class TaskController private constructor(private val context: Context) {
     fun stop() {
         val run = active ?: return
         if (!run.cancelled.compareAndSet(false, true)) return
+        run.stoppedAt = SystemClock.elapsedRealtime()
         if (state.value.phase != TaskPhase.CLEANING) stateData.update { it.copy(phase = TaskPhase.STOPPING) }
         // Python 和 native OCR 无法安全地从别的线程终止。超时结束整个宿主，租约随宿主一起关闭。
         main.postDelayed(run.stopTimeout, 60_000)
     }
 
+    /** 关闭本次荣耀「智能分辨率」提示弹窗；仅用户明确确认已关闭时持久化，以后不再弹出。 */
+    fun dismissHonorSmartResolutionPrompt(confirmedClosed: Boolean) {
+        if (confirmedClosed && isHonorDevice()) {
+            prefs.edit().putBoolean(KEY_HONOR_SMART_RESOLUTION_CONFIRMED, true).apply()
+        }
+        stateData.update { it.copy(honorSmartResolutionPrompt = false) }
+    }
+
+    private fun honorSmartResolutionConfirmedOrNull(): Boolean? =
+        if (isHonorDevice()) prefs.getBoolean(KEY_HONOR_SMART_RESOLUTION_CONFIRMED, false) else null
+
+    /** 关闭本次 OPPO / 一加 / 真我「禁止权限监控」提示弹窗；仅用户明确确认已开启时持久化，以后不再弹出。 */
+    fun dismissOplusPermissionMonitoringPrompt(confirmedEnabled: Boolean) {
+        if (confirmedEnabled && isOplusDevice()) {
+            prefs.edit().putBoolean(KEY_OPLUS_PERMISSION_MONITORING_CONFIRMED, true).apply()
+        }
+        stateData.update { it.copy(oplusPermissionMonitoringPrompt = false) }
+    }
+
+    private fun oplusPermissionMonitoringConfirmedOrNull(): Boolean? =
+        if (isOplusDevice()) prefs.getBoolean(KEY_OPLUS_PERMISSION_MONITORING_CONFIRMED, false) else null
+
     /** 在 I/O 线程调用，把最近一轮的日志、出错画面和手机信息打成反馈 zip。流由调用者关闭。 */
     internal fun writeFeedback(output: OutputStream, includeFrames: Boolean) {
         val snapshot = state.value
-        val environment = context.environmentSnapshot(snapshot.privilege, snapshot.permission, snapshot.config.gameClient)
+        val environment = context.environmentSnapshot(
+            snapshot.privilege, snapshot.permission, snapshot.config.gameClient,
+            honorSmartResolutionConfirmed = honorSmartResolutionConfirmedOrNull(),
+            oplusPermissionMonitoringConfirmed = oplusPermissionMonitoringConfirmedOrNull(),
+        )
         synchronized(logLock) {
             val sources = FeedbackSources(
                 recordData.value, logFile, diagnostics.files(), readFeedbackFrames(framesDir),
@@ -299,7 +363,11 @@ class TaskController private constructor(private val context: Context) {
     /** 在后台线程调用，把最近一轮打成待上传的报告写进 directory。内容和反馈文件是同一份。 */
     internal fun prepareReport(directory: File, runId: String, includeFrames: Boolean, note: String): ReportPackage {
         val snapshot = state.value
-        val environment = context.environmentSnapshot(snapshot.privilege, snapshot.permission, snapshot.config.gameClient)
+        val environment = context.environmentSnapshot(
+            snapshot.privilege, snapshot.permission, snapshot.config.gameClient,
+            honorSmartResolutionConfirmed = honorSmartResolutionConfirmedOrNull(),
+            oplusPermissionMonitoringConfirmed = oplusPermissionMonitoringConfirmedOrNull(),
+        )
         synchronized(logLock) {
             val record = recordData.value
             val sources = FeedbackSources(
@@ -340,6 +408,31 @@ class TaskController private constructor(private val context: Context) {
             main.post {
                 main.removeCallbacks(run.stopTimeout)
                 active = null
+                val honorConfirmed = honorSmartResolutionConfirmedOrNull()
+                val oplusConfirmed = oplusPermissionMonitoringConfirmedOrNull()
+                val waitingDurationMs = run.waitingForGameStartedAt?.let { start ->
+                    ((run.stoppedAt ?: SystemClock.elapsedRealtime()) - start).coerceAtLeast(0L)
+                }
+                val promptHonor = honorConfirmed != null && shouldPromptHonorSmartResolution(
+                    honorDevice = true,
+                    alreadyConfirmed = honorConfirmed,
+                    result = result,
+                    waitingForGameDurationMs = waitingDurationMs,
+                    gameReadyReached = run.gameReadyReached,
+                    manualLoginSeen = run.manualLoginSeen,
+                    inCloudQueue = run.inCloudQueue,
+                )
+                val promptOplus = oplusConfirmed != null && shouldPromptOplusPermissionMonitoring(
+                    oplusDevice = true,
+                    privilege = run.privilege,
+                    alreadyConfirmed = oplusConfirmed,
+                    result = result,
+                    startupInputUnresponsive = run.startupInputUnresponsive,
+                    waitingForGameDurationMs = waitingDurationMs,
+                    gameReadyReached = run.gameReadyReached,
+                    manualLoginSeen = run.manualLoginSeen,
+                    inCloudQueue = run.inCloudQueue,
+                )
                 stateData.update {
                     checkedPermission(it).copy(
                         service = ServiceState.IDLE,
@@ -355,6 +448,10 @@ class TaskController private constructor(private val context: Context) {
                         errorCode = result.takeUnless { it == "success" || it == "stopped" },
                         summary = run.summary.takeIf { result == "success" },
                         steps = it.steps.finished(result),
+                        waitingForGameSince = null,
+                        startupInputUnresponsive = false,
+                        honorSmartResolutionPrompt = promptHonor,
+                        oplusPermissionMonitoringPrompt = promptOplus,
                     )
                 }
                 run.record?.let { started ->
@@ -374,7 +471,13 @@ class TaskController private constructor(private val context: Context) {
         val current = state.value
         usage.preflightError(current.task, current.privilege, code)
         // 没开始的一轮不显示上一轮的步骤结果。
-        stateData.update { it.copy(phase = TaskPhase.FAILED, errorCode = code, summary = null, steps = emptyList()) }
+        stateData.update {
+            it.copy(
+                phase = TaskPhase.FAILED, errorCode = code, summary = null, steps = emptyList(),
+                waitingForGameSince = null, startupInputUnresponsive = false,
+                honorSmartResolutionPrompt = false, oplusPermissionMonitoringPrompt = false,
+            )
+        }
         worker.execute { recordFailedStart(current, code) }
         return false
     }
@@ -436,11 +539,19 @@ class TaskController private constructor(private val context: Context) {
     }
 
     inner class TaskRun internal constructor(private val snapshot: TaskState) {
+        internal val privilege: Privilege get() = snapshot.privilege
         internal var started = false
         internal val cancelled = AtomicBoolean()
+        @Volatile internal var stoppedAt: Long? = null
+        @Volatile internal var waitingForGameStartedAt: Long? = null
+        @Volatile internal var startupInputUnresponsive = false
+        @Volatile internal var manualLoginSeen = false
+        @Volatile internal var gameReadyReached = false
+        @Volatile internal var inCloudQueue = false
         internal val stopTimeout = Runnable { if (active === this) Process.killProcess(Process.myPid()) }
         private var device: DeviceLease? = null
         private var deviceError: String? = null
+        private var disconnectReported = false
         private val cleanup = TaskCleanup { error ->
             appLog(LogLevel.ERROR, context.getString(R.string.log_task_cleanup_unconfirmed, error))
         }
@@ -489,6 +600,9 @@ class TaskController private constructor(private val context: Context) {
                     // 日志开头写一行手机和版本，只截日志页的反馈也带着它。
                     appLog(LogLevel.INFO, it.environment)
                 }
+                synchronized(logLock) {
+                    appLog(LogLevel.INFO, "任务开始时应用在${if (appVisible) "前台" else "后台"}")
+                }
                 appLog(LogLevel.DEBUG, context.lastProcessExitDescription())
                 val markerStream = marker.startWrite()
                 try {
@@ -509,7 +623,17 @@ class TaskController private constructor(private val context: Context) {
                     result = cleanup.finish(taskResult) {
                         renewal.use {
                             cleaning()
-                            device?.close()
+                            var closeFailed = false
+                            try {
+                                device?.close()
+                            } catch (error: Exception) {
+                                closeFailed = true
+                                throw error
+                            } finally {
+                                if (shouldReportDeviceDiagnostic(disconnectReported, closeFailed, taskResult)) {
+                                    reportDeviceDiagnostic("收尾后的状态", LogLevel.DEBUG)
+                                }
+                            }
                         }
                     }
                 } finally {
@@ -627,6 +751,28 @@ class TaskController private constructor(private val context: Context) {
             }
         }
 
+        fun deviceDisconnected(detail: String) {
+            if (disconnectReported) return
+            disconnectReported = true
+            appLog(LogLevel.DEBUG, "首次断连请求：$detail")
+            reportDeviceDiagnostic("首次断连", LogLevel.WARNING)
+        }
+
+        private fun reportDeviceDiagnostic(reason: String, level: LogLevel) {
+            // 诊断失败不能覆盖原始断连或清理结果，尤其是 Shizuku Binder 已死亡时。
+            runCatching {
+                val diagnostic = device?.diagnostic(reason) ?: "设备服务 $reason，未取得进程租约"
+                val permission = runCatching { access.state(snapshot.privilege).name }
+                    .getOrElse { "未知（${it.javaClass.simpleName}）" }
+                appLog(level, "${diagnostic.substringBefore('\n')}，授权状态=$permission")
+                diagnostic.substringAfter('\n', "").takeIf { it.isNotEmpty() }?.let {
+                    appLog(LogLevel.DEBUG, it)
+                }
+            }.onFailure {
+                appLog(LogLevel.DEBUG, "设备服务 $reason 诊断未完成：${it.javaClass.simpleName}: ${it.message}")
+            }
+        }
+
         fun audioRecoveryPending(pending: Boolean) {
             audioPending = pending
         }
@@ -637,10 +783,15 @@ class TaskController private constructor(private val context: Context) {
 
         fun displayReady(id: Int) {
             observeStage(UsageStage.GAME_START)
+            val cancelledNow = isCancelled()
+            val waitStart = if (!cancelledNow) {
+                waitingForGameStartedAt ?: SystemClock.elapsedRealtime().also { waitingForGameStartedAt = it }
+            } else waitingForGameStartedAt
             stateData.update {
                 it.copy(
                     service = ServiceState.CONNECTED, displayId = id, game = GameState.STARTING,
-                    phase = if (isCancelled()) it.phase else TaskPhase.WAITING_FOR_GAME
+                    phase = if (cancelledNow) it.phase else TaskPhase.WAITING_FOR_GAME,
+                    waitingForGameSince = if (cancelledNow) it.waitingForGameSince else waitStart,
                 )
             }
         }
@@ -649,6 +800,7 @@ class TaskController private constructor(private val context: Context) {
             when (event) {
                 "move_back_started" -> movingBack = true
                 "move_back_succeeded", "move_back_failed", "game_exited" -> movingBack = false
+                "manual_action_required" -> manualLoginSeen = true
             }
             val location = display.takeIf { it >= 0 }
             stateData.update {
@@ -681,18 +833,40 @@ class TaskController private constructor(private val context: Context) {
         /** stage 是 lobby、queue 或 game。progress 是排队进度原文，只在排队时有，可能为空。 */
         fun cloudState(stage: String, progress: String?) {
             val value = CloudStage.entries.firstOrNull { it.name.equals(stage, ignoreCase = true) } ?: return
+            val wasQueued = inCloudQueue
+            inCloudQueue = value == CloudStage.QUEUE
+            val restarted = if (wasQueued && value == CloudStage.GAME) {
+                // 排完队才真正开始等待进入游戏，重置计时避免把排队时长算作启动卡死。
+                SystemClock.elapsedRealtime().also { waitingForGameStartedAt = it }
+            } else null
             stateData.update {
-                it.copy(cloudStage = value, cloudProgress = if (value == CloudStage.QUEUE) progress ?: it.cloudProgress else null)
+                it.copy(
+                    cloudStage = value,
+                    cloudProgress = if (value == CloudStage.QUEUE) progress ?: it.cloudProgress else null,
+                    waitingForGameSince = restarted ?: it.waitingForGameSince,
+                )
+            }
+        }
+
+        /** 启动期连续点按标题界面仍无响应时由 Python 通知，供首页提前显示排查提示。 */
+        fun startupInputUnresponsive() {
+            startupInputUnresponsive = true
+            stateData.update {
+                if (it.phase == TaskPhase.WAITING_FOR_GAME) it.copy(startupInputUnresponsive = true) else it
             }
         }
 
         fun gameReady(elapsedMs: Long) {
+            gameReadyReached = true
+            inCloudQueue = false
             timings["game_ready_seconds"] = elapsedMs
             observeStage(UsageStage.TASK)
             stateData.update {
                 it.copy(
                     game = GameState.READY, gameDisplayId = it.displayId,
-                    phase = if (isCancelled()) it.phase else TaskPhase.RUNNING
+                    phase = if (isCancelled()) it.phase else TaskPhase.RUNNING,
+                    waitingForGameSince = null,
+                    startupInputUnresponsive = false,
                 )
             }
         }
@@ -705,7 +879,12 @@ class TaskController private constructor(private val context: Context) {
             // 保留任务产生错误时的阶段，并为清理期间的进程中断记录实际阶段。
             if (state.value.service != ServiceState.CLEANING) usage.taskStage(usageRun, UsageStage.CLEANUP, timings)
             previewData.value = null
-            stateData.update { it.copy(service = ServiceState.CLEANING, phase = TaskPhase.CLEANING) }
+            stateData.update {
+                it.copy(
+                    service = ServiceState.CLEANING, phase = TaskPhase.CLEANING,
+                    waitingForGameSince = null, startupInputUnresponsive = false,
+                )
+            }
         }
     }
 
@@ -762,6 +941,8 @@ class TaskController private constructor(private val context: Context) {
         private const val KEY_ROOT_VERIFIED = "root-probe-verified"
         private const val KEY_DAILY_DONE = "last-daily-done"
         private const val KEY_ECHO_DONE = "last-echo-done"
+        private const val KEY_HONOR_SMART_RESOLUTION_CONFIRMED = "honor-smart-resolution-confirmed"
+        private const val KEY_OPLUS_PERMISSION_MONITORING_CONFIRMED = "oplus-permission-monitoring-confirmed"
         private const val LOG_LINES = 200
         private const val INSTANCE_NAMES = "assets/config/instance_names.json"
         private const val CHARACTER_NAMES = "assets/config/character_names.json"

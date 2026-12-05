@@ -72,7 +72,14 @@ class FakeS1(socketserver.ThreadingTCPServer):
         self.ignore_boundary = False
         self.hello_versions = []
         self.interactive = True
+        self.keyguard_locked = False
+        self.wake_succeeds = True
+        self.wake_tripped = False
+        self.tap_asleep_once = False
         self.launch_interactive = []
+        self.exit_diagnostics = {"status": "ok", "assessment": {"category": "unknown"}}
+        self.exit_diagnostics_error = None
+        self.exit_diagnostics_hook = None
 
     def event(self, name, **details):
         self.events.append(dict(event=name, event_seq=len(self.events) + 1, **details))
@@ -100,14 +107,33 @@ class FakeS1(socketserver.ThreadingTCPServer):
             return {}, b""
         if cmd == "events":
             return dict(events=self.events[header["after"]:], event_seq=len(self.events)), b""
+        if cmd == "game_exit_diagnostics":
+            if self.exit_diagnostics_hook is not None:
+                self.exit_diagnostics_hook()
+            return ({"error": self.exit_diagnostics_error} if self.exit_diagnostics_error
+                    else {"diagnostics": self.exit_diagnostics}), b""
         if cmd == "status":
             return dict(power=dict(interactive=self.interactive, keyguard_locked=False), watchdog=dict(pid=12, task={
                 "display_id": self.display_id, "visible": self.task_visible, "top_activity": self.top_activity,
             })), b""
         if cmd in ("tap", "swipe", "touch", "clipboard"):
+            if self.tap_asleep_once:
+                self.tap_asleep_once = False
+                self.interactive = False
+                return {"error": {"code": "device_asleep", "message": "the device is asleep"}}, b""
             if self.target_mismatch:
                 return {"error": {"code": "inject_failed", "message": "target UID mismatch"}}, b""
             return dict(delivered=True, seq=self.sequence + 1, input_ns=500), b""
+        if cmd == "wake":
+            if self.wake_tripped:
+                return dict(interactive=False, keyguard_locked=self.keyguard_locked, woke=False,
+                            method="none", panel_off=False, tripped=True, frame_seq=self.sequence), b""
+            if self.wake_succeeds:
+                self.interactive = True
+                return dict(interactive=True, keyguard_locked=self.keyguard_locked, woke=True,
+                            method="power_manager", panel_off=False, tripped=False, frame_seq=self.sequence), b""
+            return dict(interactive=False, keyguard_locked=self.keyguard_locked, woke=False,
+                        method="power_manager", panel_off=False, tripped=False, frame_seq=self.sequence), b""
         if cmd == "frame":
             x, y, width, height = header["crop"]
             if not self.ignore_boundary and (
@@ -255,6 +281,75 @@ def adb(s1, monkeypatch, tmp_path):
         yield controller, fake_adb
     finally:
         controller.close()
+
+
+@pytest.mark.parametrize("diagnostic_failure", [None, "denied", "disconnected", "invalid_response", "timeout"])
+def test_game_exit_collects_evidence_before_raising_without_replacing_the_original_failure(adb, s1, diagnostic_failure):
+    controller, _ = adb
+    s1.features.append("game_exit_diagnostics")
+    if diagnostic_failure in {"denied", "invalid_response", "timeout"}:
+        s1.exit_diagnostics_error = {"code": diagnostic_failure, "message": "diagnostic unavailable"}
+    elif diagnostic_failure == "disconnected":
+        s1.drop_command = "game_exit_diagnostics"
+    else:
+        # 本次只补诊断；即使复核表明误报，也保留现有停止行为，不再向游戏发送点击。
+        s1.exit_diagnostics = {"status": "ok", "assessment": {"category": "detection_false_positive"}}
+    controller.start_game_process()
+    observed = []
+    controller._on_event = observed.append
+    s1.event("game_exited", pid=12, observation={"pid": 12})
+    controller._last_event_poll = 0
+
+    with pytest.raises(transport.AdbError) as failure:
+        controller.send_input("tap", x=100, y=100)
+
+    assert failure.value.code == "game_exited"
+    event = next(event for event in observed if event["event"] == "game_exited")
+    if diagnostic_failure:
+        assert event["diagnostics"]["status"] == "unavailable"
+    else:
+        assert event["diagnostics"] == s1.exit_diagnostics
+    requests = [request for request in s1.requests if request["cmd"] == "game_exit_diagnostics"]
+    assert len(requests) == 1 and requests[0]["event_seq"] == 2 and requests[0]["timeout_ms"] == 1500
+    assert not any(request["cmd"] == "tap" for request in s1.requests)
+
+
+def test_old_services_keep_the_original_game_exit_behavior(adb, s1):
+    controller, _ = adb
+    controller.start_game_process()
+    s1.event("game_exited", pid=12)
+    controller._last_event_poll = 0
+    with pytest.raises(transport.AdbError) as failure:
+        controller.send_input("tap", x=100, y=100)
+    assert failure.value.code == "game_exited"
+    assert not any(request["cmd"] == "game_exit_diagnostics" for request in s1.requests)
+
+
+def test_game_exit_diagnostics_honor_user_stop_before_request(adb, s1, monkeypatch):
+    controller, _ = adb
+    s1.features.append("game_exit_diagnostics")
+    controller.start_game_process()
+    s1.event("game_exited", pid=12)
+    controller._last_event_poll = 0
+    monkeypatch.setattr(pause_ctl, "_enabled", True)
+    monkeypatch.setattr(pause_ctl, "_stop_requested", True)
+    with pytest.raises(RunStopRequested):
+        controller.send_input("tap", x=100, y=100)
+    assert not any(request["cmd"] in {"game_exit_diagnostics", "tap"} for request in s1.requests)
+
+
+def test_stop_arriving_during_game_exit_diagnostics_remains_a_user_stop(adb, s1, monkeypatch):
+    controller, _ = adb
+    s1.features.append("game_exit_diagnostics")
+    controller.start_game_process()
+    s1.event("game_exited", pid=12)
+    controller._last_event_poll = 0
+    monkeypatch.setattr(pause_ctl, "_enabled", True)
+    s1.exit_diagnostics_hook = lambda: monkeypatch.setattr(pause_ctl, "_stop_requested", True)
+    with pytest.raises(RunStopRequested):
+        controller.send_input("tap", x=100, y=100)
+    assert sum(request["cmd"] == "game_exit_diagnostics" for request in s1.requests) == 1
+    assert not any(request["cmd"] == "tap" for request in s1.requests)
 
 
 @pytest.mark.parametrize("client_name", ["cn", "cloud", "bilibili"])
@@ -1257,3 +1352,279 @@ def test_virtual_display_focus_distinguishes_mumu_from_forwarded_phone(adb, s1, 
     watchdog = next(r for r in s1.requests if r["cmd"] == "watchdog")
     assert watchdog["display_id"] == 42
     assert watchdog["auto_focus"] is auto_focus
+
+
+def test_send_input_wakes_asleep_device_and_discards_stale_coordinates(adb, s1):
+    controller, fake = adb
+    fake.sdk = 34
+    s1.features = ["frame_after_ns", "auto_wake"]
+    controller.start_game_process()
+    assert controller.capture_frame()
+    old_seq = controller.frame_sequence
+
+    # 息屏事件到达后调用 send_input：应先唤醒，且不把旧坐标发给游戏，并推进 _min_seq
+    s1.interactive = False
+    s1.event("device_state", interactive=False, keyguard_locked=True)
+    controller._last_event_poll = 0.0
+    assert controller.send_input("tap", x=100, y=200) is False
+    assert [r["cmd"] for r in s1.requests if r["cmd"] in ("wake", "tap")] == ["wake"]
+    assert controller._min_seq >= old_seq + 1
+    assert controller._interactive is True
+
+    # 竞态场景：send_input 期间刚熄屏返回 device_asleep，应唤醒并同样返回 False 不复用旧坐标
+    s1.tap_asleep_once = True
+    assert controller.send_input("tap", x=100, y=200) is False
+    assert [r["cmd"] for r in s1.requests if r["cmd"] == "wake"].__len__() == 2
+    assert sum(r["cmd"] == "tap" for r in s1.requests) == 1
+
+
+def test_capture_frame_wakes_asleep_device_before_capturing_fresh_frame(adb, s1):
+    controller, fake = adb
+    fake.sdk = 34
+    s1.features = ["frame_after_ns", "auto_wake"]
+    controller.start_game_process()
+    assert controller.capture_frame()
+    old_seq = controller.frame_sequence
+
+    s1.interactive = False
+    s1.event("device_state", interactive=False, keyguard_locked=True)
+    controller._last_event_poll = 0.0
+
+    # 唤醒后未产出新帧时不复用旧黑帧
+    assert controller.capture_frame() is False
+    assert any(r["cmd"] == "wake" for r in s1.requests)
+    assert controller._min_seq >= old_seq + 1
+
+    # 唤醒后产出新帧，取到新帧
+    s1.sequence = old_seq + 1
+    s1.image_ns += 100
+    assert controller.capture_frame()
+    assert controller.frame_sequence == old_seq + 1
+
+
+def test_auto_wake_failure_tripped_and_stop_exit_immediately(adb, s1, monkeypatch):
+    controller, fake = adb
+    fake.sdk = 34
+    s1.features = ["frame_after_ns", "auto_wake"]
+    controller.start_game_process()
+
+    # 唤醒失败立即抛 device_asleep
+    s1.interactive = False
+    s1.wake_succeeds = False
+    s1.event("device_state", interactive=False, keyguard_locked=False)
+    controller._last_event_poll = 0.0
+    with pytest.raises(transport.AdbError) as raised:
+        controller.capture_frame()
+    assert raised.value.code == "device_asleep"
+
+    # 收到 device_wake(tripped=True) 后直接熔断不再发 wake 命令
+    s1.wake_succeeds = True
+    s1.event("device_wake", tripped=True, interactive_after=False)
+    controller._last_event_poll = 0.0
+    wake_count = sum(r["cmd"] == "wake" for r in s1.requests)
+    with pytest.raises(transport.AdbError) as raised2:
+        controller.send_input("tap", x=10, y=20)
+    assert raised2.value.code == "device_asleep"
+    assert sum(r["cmd"] == "wake" for r in s1.requests) == wake_count
+
+    # 用户停止（RunStopRequested）在唤醒前立即中断
+    controller._wake_tripped = False
+    controller._interactive = False
+    monkeypatch.setattr(backend.pause_ctl, "check_stop", Mock(side_effect=RunStopRequested("stop")))
+    with pytest.raises(RunStopRequested):
+        controller.capture_frame()
+
+
+def test_auto_wake_reports_keyguard_locked_on_older_android(adb, s1):
+    controller, fake = adb
+    fake.sdk = 31  # Android 12 虚拟屏无法绕过锁屏
+    s1.features = ["frame_after_ns", "auto_wake"]
+    s1.keyguard_locked = True
+    controller.start_game_process()
+
+    s1.interactive = False
+    s1.event("device_state", interactive=False, keyguard_locked=True)
+    controller._last_event_poll = 0.0
+    with pytest.raises(transport.AdbError) as raised:
+        controller.capture_frame()
+    assert raised.value.code == "keyguard_locked"
+
+
+def test_legacy_service_without_auto_wake_feature_never_sends_wake(adb, s1):
+    controller, fake = adb
+    fake.sdk = 34
+    s1.features = ["frame_after_ns"]  # 不含 auto_wake
+    controller.start_game_process()
+
+    s1.interactive = False
+    s1.event("device_state", interactive=False, keyguard_locked=False)
+    controller._last_event_poll = 0.0
+    assert controller.capture_frame()
+    assert not any(r["cmd"] == "wake" for r in s1.requests)
+
+    s1.tap_asleep_once = True
+    with pytest.raises(transport.AdbError) as raised:
+        controller.send_input("tap", x=10, y=20)
+    assert raised.value.code == "device_asleep"
+    assert not any(r["cmd"] == "wake" for r in s1.requests)
+
+
+def test_service_client_drains_buffered_reply_after_freeze_without_closing(monkeypatch):
+    from threading import Event
+
+    replied = Event()
+
+    class SignalingHandler(Handler):
+        def handle(self):
+            with self.request.makefile("rb") as reader:
+                while prefix := reader.read(8):
+                    header_len, payload_len = struct.unpack(">II", prefix)
+                    request = json.loads(reader.read(header_len))
+                    self.server.requests.append(request)
+                    fields, payload = self.server.reply(request)
+                    header = json.dumps(dict(id=request["id"], ok="error" not in fields, **fields)).encode()
+                    self.request.sendall(struct.pack(">II", len(header), len(payload)) + header + payload)
+                    if request["cmd"] == "status":
+                        replied.set()
+
+    with FakeS1() as server:
+        server.RequestHandlerClass = SignalingHandler
+        thread = Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        client = None
+        try:
+            client = transport.ServiceClient(server.server_address[1], server.token)
+            # 模拟客户端在等待 status 回包时被系统冻结 288 秒，期间服务端已把完整响应写入回环缓冲。
+            mono = 100.0
+            wall = 1000.0
+            real_recv_into = client._socket.recv_into
+            jumped = False
+
+            class JumpingSocket:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def __getattr__(self, name):
+                    return getattr(self._inner, name)
+
+                def recv_into(self, buffer, *args, **kwargs):
+                    nonlocal mono, wall, jumped
+                    if not jumped:
+                        assert replied.wait(timeout=2)
+                        count = real_recv_into(buffer, *args, **kwargs)
+                        jumped = True
+                        mono += 288.0
+                        wall += 288.0
+                        return count
+                    return real_recv_into(buffer, *args, **kwargs)
+
+            client._socket = JumpingSocket(client._socket)
+            monkeypatch.setattr(transport.time, "monotonic", lambda: mono)
+            monkeypatch.setattr(transport.time, "time", lambda: wall)
+
+            response, payload = client.request("status", timeout=7)
+            assert response["ok"] is True
+            assert payload == b""
+            assert not client.closed
+
+            # 连接仍保持健康，可继续完成后续请求。
+            replied.clear()
+            again, _ = client.request("status", timeout=7)
+            assert again["ok"] is True
+        finally:
+            if client is not None:
+                client.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+def test_service_client_timeout_includes_dual_clock_timing_and_closed_reason(s1, monkeypatch):
+    import socket
+
+    s1_sock, peer_sock = socket.socketpair()
+    try:
+        client = object.__new__(transport.ServiceClient)
+        client._id = 0
+        client._disconnect_reason = None
+        client._socket = s1_sock
+
+        # 场景 1：超过 deadline 且内核缓冲区无数据 -> 立即非阻塞超时，并附带双时钟耗时。
+        mono_values = iter([10.0, 298.0, 298.0])
+        wall_values = iter([1000.0, 1288.0])
+        monkeypatch.setattr(transport.time, "monotonic", lambda: next(mono_values))
+        monkeypatch.setattr(transport.time, "time", lambda: next(wall_values))
+
+        with pytest.raises(transport.AdbError) as first_error:
+            client.request("mute", timeout=7, package="com.miHoYo.hkrpg", on=True)
+        assert first_error.value.code == "disconnected"
+        message = str(first_error.value)
+        assert "mute/receive" in message
+        assert "deadline exceeded" in message
+        assert "timeout=7.0s, mono=288.0s, wall=288.0s" in message
+        assert client.closed
+
+        # 场景 2：连接已关闭后再次请求不再报 Bad file descriptor，而是保留原始断连原因。
+        with pytest.raises(transport.AdbError) as second_error:
+            client.request("watchdog", package="com.miHoYo.hkrpg")
+        assert second_error.value.code == "disconnected"
+        second_message = str(second_error.value)
+        assert "watchdog/closed" in second_message
+        assert "mute/receive" in second_message
+        assert "Bad file descriptor" not in second_message
+    finally:
+        s1_sock.close()
+        peer_sock.close()
+
+
+def test_service_client_recv_timeout_reports_dual_clock_timing(monkeypatch):
+    import socket
+
+    s1_sock, peer_sock = socket.socketpair()
+    try:
+        client = object.__new__(transport.ServiceClient)
+        client._id = 0
+        client._disconnect_reason = None
+        client._socket = s1_sock
+
+        mono_values = iter([10.0, 10.0, 10.1])
+        wall_values = iter([1000.0, 1288.0])
+        monkeypatch.setattr(transport.time, "monotonic", lambda: next(mono_values))
+        monkeypatch.setattr(transport.time, "time", lambda: next(wall_values))
+
+        with pytest.raises(transport.AdbError) as raised:
+            client.request("mute", timeout=0.05)
+        assert raised.value.code == "disconnected"
+        message = str(raised.value)
+        assert "mute/receive" in message
+        assert "timed out" in message
+        assert "timeout=0.1s, mono=0.1s, wall=288.0s" in message
+    finally:
+        s1_sock.close()
+        peer_sock.close()
+
+
+def test_capture_virtual_discards_stale_frame_after_overdue_freeze(adb, s1, monkeypatch):
+    controller, _ = adb
+    controller.start_game_process()
+    now = 50.0
+    monkeypatch.setattr(backend.time, "monotonic", lambda: now)
+    original_call = controller._call
+    stalled_once = True
+
+    def call_with_freeze(cmd, **params):
+        nonlocal now, stalled_once
+        result = original_call(cmd, **params)
+        if cmd == "frame" and stalled_once:
+            stalled_once = False
+            now += 12.0
+        return result
+
+    monkeypatch.setattr(controller, "_call", call_with_freeze)
+    # 首次取帧跨越 rpc_timeout（冻结后排空读回旧帧）：丢弃旧帧，连接保持可用。
+    assert controller.capture_frame() is False
+    assert controller.frame_sequence == 0
+
+    # 下一轮恢复正常时取到最新帧。
+    captured = controller.capture_frame()
+    assert captured
+    assert controller.frame_sequence == s1.sequence

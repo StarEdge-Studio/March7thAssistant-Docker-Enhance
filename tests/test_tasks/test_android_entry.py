@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -24,6 +25,7 @@ import module.ocr
 from module.config import cfg
 from module.game.adb import AdbGameController
 from module.game.adb_ready import wait_for_game as wait_for_game_frames
+from module.game.adb_transport import ServiceClient as DeviceServiceClient
 from module.logger import log
 from tasks.daily.redemption import Redemption
 from tasks.touch import power, rewards
@@ -206,6 +208,24 @@ def test_cloud_progress_goes_to_the_app_without_a_watchdog_log(entry):
     assert bridge.calls == [("cloudState", "queue", "预计等待时间，10～20分钟")]
 
 
+def test_game_exit_evidence_is_written_to_report_diagnostics_and_keeps_the_error_event(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+    evidence = {
+        "status": "ok", "assessment": {"category": "crash"},
+        "exit_history_checks": [{"records": [{"pid": 123, "reason": 5, "description": "native crash detail"}]}],
+        "process_checks": [{"proc": {"status": "unavailable", "error": "not found"}}],
+    }
+    session.record_event({"event": "game_exited", "pid": 123, "diagnostics": evidence})
+
+    visible = [call[2] for call in bridge.calls if call[:2] == ("log", "ERROR")]
+    diagnostics = [call[2] for call in bridge.calls if call[:2] == ("log", "DEBUG")]
+    assert len(visible) == 1 and "game_exited" in visible[0] and "native crash detail" not in visible[0]
+    assert any("native crash detail" in line for line in diagnostics)
+    assert any("process_checks" in line and "not found" in line for line in diagnostics)
+    assert ("gameEvent", "game_exited", -1) in bridge.calls
+
+
 def record(level, message, **extra):
     item = logging.LogRecord("test", level, __file__, 0, message, None, None)
     item.__dict__.update(extra)
@@ -256,6 +276,122 @@ def device(monkeypatch, entry):
 def start(entry, task, bridge, **settings):
     return entry.run(str(ROOT), "token", 29, "10", "Redmi", False, task, payload(**settings),
                      False, True, "zh_CN", bridge)
+
+
+@pytest.mark.parametrize("scenario", ["supported", "unsupported", "cleanup_unavailable", "disconnected", "restore_failed", "stopped"])
+def test_optional_panel_off_continues_only_with_a_working_service(entry, device, monkeypatch, scenario):
+    client = module.game.adb_transport.ServiceClient.return_value
+    bridge = Bridge()
+    task = Mock(return_value=True)
+    monkeypatch.setattr(rewards, "run_daily_training", task)
+
+    def respond(command, **params):
+        if command == "screen_power":
+            assert params == {"on": False}
+            if scenario in {"unsupported", "cleanup_unavailable"}:
+                raise module.game.adb_transport.AdbError(scenario, "no safe panel API")
+            if scenario == "disconnected":
+                client.closed = True
+                raise module.game.adb_transport.disconnected("screen_power/receive, EOFError")
+            if scenario == "restore_failed":
+                raise module.game.adb_transport.AdbError("internal", "panel restoration unconfirmed")
+            return {"panel_off": True}, None
+        return {"original_mode": "allowed"}, None
+
+    client.request.side_effect = respond
+    if scenario == "stopped":
+        def stop_at_ready(elapsed):
+            bridge.cancelled = True
+        bridge.gameReady = stop_at_ready
+
+    result = entry.run(str(ROOT), "token", 35, "15", "HONOR", False, "DAILY", payload(),
+                       True, True, "zh_CN", bridge)
+
+    assert result == {"supported": "success", "unsupported": "success", "cleanup_unavailable": "success", "disconnected": "disconnected",
+                      "restore_failed": "internal", "stopped": "stopped"}[scenario]
+    assert task.call_count == (scenario in {"supported", "unsupported", "cleanup_unavailable"})
+    assert sum(call.args[0] == "screen_power" for call in client.request.call_args_list) == (scenario != "stopped")
+    panel_states = [call[1] for call in bridge.calls if call[0] == "panelChanged"]
+    assert panel_states == {"supported": [True], "unsupported": [False], "cleanup_unavailable": [False]}.get(scenario, [])
+    if scenario in {"unsupported", "cleanup_unavailable"}:
+        assert any(call[:2] == ("log", "WARNING") and "保持亮屏继续任务" in call[2] for call in bridge.calls)
+    if scenario == "disconnected":
+        reports = [call for call in bridge.calls if call[0] == "deviceDisconnected"]
+        assert len(reports) == 1 and "screen_power/receive, EOFError" in reports[0][1]
+
+
+@pytest.mark.parametrize("diagnostics_fail", [False, True])
+def test_app_session_reports_the_first_disconnect_without_hiding_it(entry, diagnostics_fail):
+    error = module.game.adb_transport.disconnected("events/receive, EOFError")
+    bridge = Bridge()
+    report = Mock(side_effect=RuntimeError("diagnostics unavailable") if diagnostics_fail else None)
+    bridge.deviceDisconnected = report
+    client = Mock()
+    client.request.side_effect = error
+    session = entry._AppSession(client, bridge)
+
+    for command in ("events", "mute"):
+        with pytest.raises(module.game.adb_transport.AdbError) as caught:
+            session.request(command)
+        assert caught.value is error
+    report.assert_called_once_with(str(error))
+
+
+@pytest.mark.parametrize("disconnect", [False, True])
+def test_panel_fallback_and_disconnect_through_the_real_socket(entry, device, monkeypatch, disconnect):
+    from threading import Thread
+    from tests.test_module.test_adb_backend import FakeS1
+
+    class PanelService(FakeS1):
+        def reply(self, header):
+            if header["cmd"] == "screen_power":
+                return {"error": {"code": "unsupported", "message": "no safe panel API"}}, b""
+            if header["cmd"] == "mute":
+                return {"original_mode": "allowed"}, b""
+            return super().reply(header)
+
+    with PanelService() as server:
+        server.token = "token"
+        if disconnect:
+            server.drop_command = "screen_power"
+        thread = Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        bridge = Bridge()
+        bridge.openDevice = lambda: server.server_address[1]
+        clients = []
+
+        def connect(*args, **kwargs):
+            client = DeviceServiceClient(*args, **kwargs)
+            clients.append(client)
+            return client
+
+        monkeypatch.setattr(module.game.adb_transport, "ServiceClient", connect)
+
+        def task(**kwargs):
+            # 不支持熄屏的应答之后，原连接仍能完成后续请求。
+            status, _ = clients[0].request("status")
+            assert status["watchdog"]["pid"] > 0
+            return True
+
+        run_task = Mock(side_effect=task)
+        monkeypatch.setattr(rewards, "run_daily_training", run_task)
+        try:
+            result = entry.run(str(ROOT), "token", 35, "15", "HONOR", False, "DAILY", payload(),
+                               True, True, "zh_CN", bridge)
+            assert result == ("disconnected" if disconnect else "success")
+            assert run_task.call_count == (not disconnect)
+            commands = [request["cmd"] for request in server.requests]
+            assert commands.count("screen_power") == 1
+            reports = [call for call in bridge.calls if call[0] == "deviceDisconnected"]
+            assert len(reports) == int(disconnect)
+            if disconnect:
+                assert "screen_power/receive, EOFError" in reports[0][1]
+        finally:
+            for client in clients:
+                client.close()
+            server.shutdown()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
 
 
 @pytest.mark.parametrize("support", ["supported", "missing", "failed"])
@@ -477,7 +613,9 @@ def main_only_startup(monkeypatch):
     ("old_service", "game_start_timeout"), ("old_service_ready", "success"),
     ("game_exited", "game_exited"), ("stop", "stopped"),
 ])
-def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_startup_frames, scenario, expected):
+def test_virtual_display_startup_health(
+    entry, device, monkeypatch, monthly_startup_frames, tmp_path, record_property, scenario, expected,
+):
     from module.game import adb, adb_ready
     main_only_startup(monkeypatch)
 
@@ -487,6 +625,7 @@ def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_star
     def sleep(seconds):
         nonlocal now
         now += seconds
+        assert now - started < 185, "模拟启动必须在本轮时限内结束"
 
     clock = SimpleNamespace(monotonic=lambda: now, sleep=sleep, time=lambda: now)
     for owner in (adb, adb_ready, module.game.adb_frame_health, entry):
@@ -494,6 +633,7 @@ def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_star
     monkeypatch.setattr(adb_ready, "wait_for_game", wait_for_game_frames)
     controller = AdbGameController(SimpleNamespace(ui_profile="touch_720", adb_tap_ms=None), logger=log)
     monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
+    module.ocr.ocr.recognize_multi_lines.return_value = []
     bridge = Bridge()
     task = Mock(return_value=True)
     monkeypatch.setattr(rewards, "run_daily_training", task)
@@ -587,7 +727,16 @@ def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_star
     if scenario == "sample_error":
         monkeypatch.setattr(Image.Image, "getextrema", Mock(side_effect=ValueError("像素统计不可用")))
     client.request.side_effect = respond
-    assert start(entry, "DAILY", bridge) == expected
+    result = entry.run(str(ROOT), "token", 29, "10", "Redmi", False, "DAILY", payload(), False, True, "zh_CN",
+                       bridge, str(tmp_path / "frames"))
+    index = tmp_path / "frames" / "frames.json"
+    saved = json.loads(index.read_text(encoding="utf-8")) if index.exists() else []
+    record_property("observation", json.dumps({
+        "result": result, "elapsed": round(now - started, 6),
+        "commands": {command: commands.count(command) for command in sorted(set(commands))},
+        "frames": len(saved),
+    }))
+    assert result == expected
     assert task.call_count == int(expected == "success")
     assert not {"tap", "focus", "touch", "swipe"}.intersection(commands)
     assert commands.count("launch") == 1 and commands.count("shutdown") == 1
@@ -598,6 +747,19 @@ def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_star
         assert 180 <= now - started < 182
     if legacy:
         assert all(not call.kwargs.get("startup") for call in client.request.call_args_list)
+    assert "capture_frame" not in vars(controller)
+    if expected in {"success", "stopped"}:
+        assert not saved
+    elif scenario in {"no_first_frame", "unavailable_capture"}:
+        assert not saved
+        assert any(call[:2] == ("log", "WARNING") and "未取得可用的整屏游戏画面" in call[2]
+                   for call in bridge.calls)
+    else:
+        assert len(saved) == 1
+        assert 0 < saved[0]["frame_time"] <= saved[0]["error_time"]
+        with Image.open(tmp_path / "frames" / saved[0]["file"]) as image:
+            assert image.size == (1280, 720)
+            assert image.getpixel((40, 700)) == (0, 0, 0)
 
 
 @pytest.mark.parametrize(("scenario", "outcome", "requests", "gestures"), [
@@ -620,8 +782,9 @@ def test_virtual_display_startup_health(entry, device, monkeypatch, monthly_star
     ("deadline_before_recovery", "game_start_timeout", 0, 0),
     ("deadline_during_recovery", "game_start_timeout", 1, 0),
     ("old_service", "virtual_display_black", 0, 0),
-    ("api30", "virtual_display_black", 0, 0), ("api33", "virtual_display_black", 0, 0),
-    ("api34", "virtual_display_black", 0, 0),
+    ("service_unsupported", "virtual_display_black", 1, 0),
+    ("api30", "success", 1, 1), ("api33", "success", 1, 1),
+    ("api34", "success", 1, 1), ("api36", "success", 1, 1),
     ("emulator31", "success", 1, 1),
     ("emulator32", "success", 1, 1),
     ("emulator_cached_loading", "success", 1, 1),
@@ -720,6 +883,8 @@ def test_app_automatically_recovers_startup_frames_once(
             assert params["deadline_ms"] <= round(now * 1000) + params["timeout_ms"]
             if scenario == "recovery_unavailable":
                 raise module.game.adb_transport.AdbError("unsupported", "恢复接口不可用")
+            if scenario == "service_unsupported":
+                return {"recovery": {"status": "unsupported", "attempted": False}}, None
             if scenario.startswith("focus_"):
                 return {"recovery": {"status": scenario, "attempted": False}}, None
             if scenario == "stop_during_recovery":
@@ -760,8 +925,8 @@ def test_app_automatically_recovers_startup_frames_once(
         return {"original_mode": "allowed"}, None
 
     client.request.side_effect = respond
-    sdk = {"api30": 30, "api33": 33, "api34": 34, "api32_black_recovers": 32,
-           "api32_stalled_recovers": 32, "emulator32": 32}.get(scenario, 31)
+    sdk = {"api30": 30, "api33": 33, "api34": 34, "api36": 36, "service_unsupported": 36,
+           "api32_black_recovers": 32, "api32_stalled_recovers": 32, "emulator32": 32}.get(scenario, 31)
     result = entry.run(str(ROOT), "token", sdk, str(sdk), "startup-test", scenario in {"emulator31", "emulator32", "emulator_cached_loading"}, "DAILY",
                        payload(), False, False, "zh_CN", bridge)
     record_property("scenario_result", json.dumps(dict(scenario=scenario, outcome=result, actions=actions,
@@ -795,7 +960,7 @@ def test_app_automatically_recovers_startup_frames_once(
     ("deadline_before", "operation_timeout", 0), ("deadline_during", "operation_timeout", 0),
     ("emulator_move_back", "success", 1), ("emulator_runtime_black", "success", 1),
     ("emulator34_runtime_black", "success", 1),
-    ("api34_physical", "virtual_display_black", 0),
+    ("api34_physical", "success", 1), ("api36_physical_stall", "success", 1),
 ])
 def test_shared_focus_recovery_through_startup_and_runtime_capture(
     entry, device, monkeypatch, monthly_startup_frames, record_property, scenario, outcome, gestures,
@@ -912,7 +1077,7 @@ def test_shared_focus_recovery_through_startup_and_runtime_capture(
                                  "injection": {"down_accepted": True, "cancel_accepted": True}}}, None
         if command == "frame":
             sleep(.5)
-            frozen = bad and scenario in {"runtime_stall", "runtime_cached_game", "two_stall_episodes", "permanent_stall", "startup_and_runtime", "idle_then_stall", "isolated_black_buffers"}
+            frozen = bad and scenario in {"runtime_stall", "runtime_cached_game", "two_stall_episodes", "permanent_stall", "startup_and_runtime", "idle_then_stall", "isolated_black_buffers", "api36_physical_stall"}
             if scenario == "isolated_black_buffers" and applied and image_at < applied[-1][1] <= now - 1:
                 frozen = False
             if not frozen or image_at is None:
@@ -962,7 +1127,7 @@ def test_shared_focus_recovery_through_startup_and_runtime_capture(
     monkeypatch.setattr(rewards, "run_daily_training", task)
     client.request.side_effect = respond
     emulator = scenario in {"emulator_move_back", "emulator_runtime_black", "emulator34_runtime_black"}
-    sdk = 34 if scenario in {"api34_physical", "emulator34_runtime_black"} else 32 if emulator else 31
+    sdk = 36 if scenario == "api36_physical_stall" else 34 if scenario in {"api34_physical", "emulator34_runtime_black"} else 32 if emulator else 31
     result = entry.run(str(ROOT), "token", sdk, str(sdk), "runtime-test", emulator, "DAILY",
                        payload(), False, False, "zh_CN", bridge)
     record_property("scenario_result", json.dumps(dict(scenario="unified_" + scenario, outcome=result,
@@ -1347,6 +1512,105 @@ def full_screen(color="white"):
     return Image.new("RGB", (1280, 720), color)
 
 
+@pytest.mark.parametrize("scenario", ["fresh", "timeout", "exception", "bad_frame", "late", "stopped",
+                                     "stop_during_capture", "outer_error_stop", "nested_error"])
+def test_error_frame_refreshes_after_only_cropped_screens(entry, device, monkeypatch, tmp_path, scenario):
+    """局部识别继续推进后，错误附件应是现场的新整屏，而非之前的导航页。"""
+    device["adb_tap_ms"] = 50
+    controller = AdbGameController(cfg, logger=log)
+    monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
+    client = module.game.adb_transport.ServiceClient.return_value
+    client.hello = {"features": []}
+    current = full_screen("red")
+    requests = []
+    bridge = Bridge()
+    clock = SimpleNamespace(now=time.time() - 100, elapsed=0.0)
+    test_time = SimpleNamespace(
+        time=lambda: clock.now, monotonic=lambda: clock.elapsed,
+        strftime=time.strftime, localtime=time.localtime,
+    )
+    monkeypatch.setattr(entry, "time", test_time)
+    monkeypatch.setattr(importlib.import_module("module.game.adb"), "time", test_time)
+    original_error = "触屏清体力：编队页开始挑战按钮无法点击"
+
+    def respond(command, **params):
+        if command == "create_display":
+            return {"display_id": 65}, None
+        if command == "events":
+            events = [{"event": "task_display_changed", "event_seq": 1, "to": 65}]
+            return {"events": events if params["after"] == 0 else [], "event_seq": 1}, None
+        if command == "frame":
+            requests.append(params)
+            if len(requests) == 3:
+                assert params["crop"] == [0, 0, 1280, 720]
+                assert params["min_seq"] == 3
+                assert 0 < params["timeout"] <= 2 and params["timeout_ms"] <= 1000
+                if scenario == "timeout":
+                    raise module.game.adb_transport.AdbError("timeout", "暂时无新帧")
+                if scenario == "exception":
+                    raise OSError("截图读取失败 UID:100937547")
+                if scenario == "bad_frame":
+                    return {"seq": 1, "display_id": 65, "crop": params["crop"], "encoding": "rgb"}, current.tobytes()
+                if scenario == "late":
+                    clock.elapsed += 3
+                if scenario in {"stop_during_capture", "outer_error_stop"}:
+                    from utils.pause import RunStopRequested
+                    bridge.cancelled = True
+                    raise RunStopRequested()
+                if scenario == "nested_error":
+                    log.error("诊断取帧期间的附加错误")
+            x, y, width, height = params["crop"]
+            image = current.crop((x, y, x + width, y + height))
+            return {"seq": len(requests), "display_id": 65, "crop": params["crop"], "encoding": "rgb"}, image.tobytes()
+        return {"original_mode": "allowed"}, None
+
+    client.request.side_effect = respond
+    module.ocr.ocr.recognize_multi_lines.return_value = []
+
+    def daily(on_summary):
+        nonlocal current
+        controller.capture_frame()
+        current = full_screen("blue")
+        controller.capture_frame(crop=(0, 0, .1, .1))
+        clock.now += 100
+        if scenario == "stopped":
+            bridge.cancelled = True
+        if scenario == "outer_error_stop":
+            raise RuntimeError(original_error)
+        log.error(original_error)
+        # 步骤收尾的概括错误不应再次取帧，也不能挤掉现场。
+        log.error("每日实训未完成")
+        return False
+
+    monkeypatch.setattr(rewards, "run_daily_training", daily)
+    result = entry.run(str(ROOT), "token", 29, "10", "Redmi", False, "DAILY", payload(), False, False, "zh_CN",
+                       bridge, str(tmp_path / "frames"))
+
+    assert result == ("stopped" if scenario in {"stopped", "stop_during_capture", "outer_error_stop"} else "task_failed")
+    if scenario in {"stop_during_capture", "outer_error_stop"}:
+        assert not (tmp_path / "frames").exists()
+        assert len(requests) == 3
+        return
+    fresh = scenario in {"fresh", "nested_error"}
+    with Image.open(tmp_path / "frames" / "error-1.png") as image:
+        assert image.getpixel((10, 10)) == ((0, 0, 255) if fresh else (255, 0, 0))
+        assert image.getpixel((40, 700)) == (0, 0, 0)
+    saved = json.loads((tmp_path / "frames" / "frames.json").read_text(encoding="utf-8"))
+    assert len(saved) == 1 and saved[0]["message"] == original_error
+    assert saved[0]["cached"] is not fresh
+    assert saved[0]["frame_time"] == int((clock.now if fresh else clock.now - 100) * 1000)
+    if scenario != "stopped":
+        assert bridge.steps[-1] == ("每日实训", "failed", original_error)
+    if not fresh and scenario != "stopped":
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((clock.now - 100)))
+        assert any(call[:2] == ("log", "WARNING") and f"使用 {stamp} 的缓存画面（距报错 " in call[2]
+                   for call in bridge.calls)
+    assert "100937547" not in str(bridge.calls)
+    assert len(requests) == (2 if scenario == "stopped" else 3)
+    assert not any(call.args[0] in {"tap", "swipe", "touch", "wake", "recover_display_focus"}
+                   for call in client.request.call_args_list)
+
+
 def test_error_frames_keep_the_first_and_the_latest_two(entry, tmp_path):
     handler = entry._TaskLog(Bridge())
     for number in range(1, 6):
@@ -1411,17 +1675,21 @@ def test_cloud_frames_cover_the_passport_corner_when_ocr_fails(entry, tmp_path):
         assert image.getpixel((10, 10)) == (0, 0, 0)
 
 
-def test_run_saves_masked_error_frames_before_ocr_exits(entry, device, monkeypatch, tmp_path):
+@pytest.mark.parametrize("save_fails", [False, True])
+def test_run_saves_masked_error_frames_before_ocr_exits(entry, device, monkeypatch, tmp_path, save_fails):
     import module.automation
 
     automation = module.automation.auto
     screen = full_screen()
-
-    def capture(*args, **kwargs):
-        automation.screenshot = screen
-        return screen, (0, 0, 1280, 720), 1
-
-    monkeypatch.setattr(automation, "take_screenshot", capture)
+    controller = module.game.get_game_controller.return_value
+    capture = Mock(side_effect=[(full_screen("red"), (0, 0, 1280, 720), 1),
+                                (screen, (0, 0, 1280, 720), 1)])
+    monkeypatch.setattr(controller, "capture_frame", capture)
+    monkeypatch.setattr(module.game.adb_ready, "wait_for_game", lambda *args, **kwargs: controller.capture_frame())
+    monkeypatch.setattr(automation, "_is_debug_enabled", lambda: False)
+    original_screenshot = automation.take_screenshot
+    if save_fails:
+        monkeypatch.setattr(Image.Image, "save", Mock(side_effect=OSError("写入截图失败")))
     module.ocr.ocr.recognize_multi_lines.return_value = []
     exits = []
     module.ocr.ocr.exit_ocr.side_effect = lambda: exits.append((tmp_path / "frames" / "frames.json").exists())
@@ -1438,12 +1706,120 @@ def test_run_saves_masked_error_frames_before_ocr_exits(entry, device, monkeypat
                        bridge, str(tmp_path / "frames"))
 
     assert result == "task_failed"
-    assert exits == [True]
-    saved = json.loads((tmp_path / "frames" / "frames.json").read_text(encoding="utf-8"))
-    assert [item["message"] for item in saved] == ["每日实训页：400 档礼盒点击后仍显示可领取"]
-    assert any(call[:2] == ("log", "INFO") and "已保存出错时的游戏画面 1 张" in call[2] for call in bridge.calls)
+    assert exits == [not save_fails]
+    if save_fails:
+        assert any(call[:2] == ("log", "WARNING") and "出错时的游戏画面未能保存：写入截图失败" in call[2]
+                   for call in bridge.calls)
+    else:
+        saved = json.loads((tmp_path / "frames" / "frames.json").read_text(encoding="utf-8"))
+        assert [item["message"] for item in saved] == ["每日实训页：400 档礼盒点击后仍显示可领取"]
+        with Image.open(tmp_path / "frames" / saved[0]["file"]) as image:
+            assert image.getpixel((10, 10)) == (255, 255, 255)
+        assert any(call[:2] == ("log", "INFO") and "已保存出错时的游戏画面 1 张" in call[2] for call in bridge.calls)
+    assert capture.call_count == 2
     # 收尾后撤掉截图包装，App 进程里的下一轮重新装。
-    assert vars(automation)["take_screenshot"] is capture
+    assert vars(controller)["capture_frame"] is capture
+    assert automation.take_screenshot == original_screenshot
+
+
+def test_error_frames_keep_last_full_screen_and_do_not_leak_into_the_next_run(entry, device, monkeypatch, tmp_path):
+    controller = module.game.get_game_controller.return_value
+    image = full_screen("white")
+    capture = Mock(side_effect=[
+        (image, (0, 0, 1280, 720), 1),
+        (image.crop((0, 0, 80, 80)), (0, 0, 80, 80), 1), False,
+        module.game.adb_transport.AdbError("frame_timeout", "暂时无新帧"), False,
+    ])
+    monkeypatch.setattr(controller, "capture_frame", capture)
+    module.ocr.ocr.recognize_multi_lines.return_value = []
+
+    def daily(on_summary):
+        controller.capture_frame()
+        controller.capture_frame(crop=(0, 0, .0625, 1 / 9))
+        controller.capture_frame()
+        controller.capture_frame()
+
+    monkeypatch.setattr(rewards, "run_daily_training", daily)
+    bridge = Bridge()
+    result = entry.run(str(ROOT), "token", 29, "10", "Redmi", False, "DAILY", payload(), False, True, "zh_CN",
+                       bridge, str(tmp_path / "first"))
+    assert result == "frame_timeout"
+    saved = json.loads((tmp_path / "first" / "frames.json").read_text(encoding="utf-8"))
+    assert len(saved) == 1 and "暂时无新帧" in saved[0]["message"]
+    with Image.open(tmp_path / "first" / saved[0]["file"]) as frame:
+        assert frame.size == (1280, 720)
+        assert frame.getpixel((10, 10)) == (255, 255, 255)
+        assert frame.getpixel((40, 700)) == (0, 0, 0)
+    assert image.getpixel((40, 700)) == (255, 255, 255)
+    assert vars(controller)["capture_frame"] is capture
+
+    def no_frame(on_summary):
+        assert not controller.capture_frame()
+        log.error("本轮任务未完成")
+        return False
+
+    monkeypatch.setattr(rewards, "run_daily_training", no_frame)
+    bridge = Bridge()
+    result = entry.run(str(ROOT), "token", 29, "10", "Redmi", False, "DAILY", payload(), False, True, "zh_CN",
+                       bridge, str(tmp_path / "second"))
+    assert result == "task_failed"
+    assert not (tmp_path / "second").exists()
+    assert any(call[:2] == ("log", "WARNING") and "未取得可用的整屏游戏画面" in call[2] for call in bridge.calls)
+    assert capture.call_count == 5
+    assert vars(controller)["capture_frame"] is capture
+
+
+def test_cloud_queue_failure_saves_the_selection_screen(entry, device, monkeypatch, tmp_path):
+    from module.game import adb, adb_cloud, adb_cloud_progress, adb_ready
+    from tests.test_module.test_adb_cloud import Clock, CloudSession, row
+
+    device["adb_tap_ms"] = 50
+    clock = Clock()
+    clock.time = lambda: clock.now
+    for owner in (adb, adb_cloud, adb_cloud_progress, adb_ready, entry):
+        monkeypatch.setattr(owner, "time", clock)
+    main_only_startup(monkeypatch)
+    monkeypatch.setattr(adb_ready, "wait_for_game", wait_for_game_frames)
+    monkeypatch.setattr(adb_ready.screen, "get_current_screen", lambda **kwargs: False)
+    monkeypatch.setattr(adb_cloud, "ocr", module.ocr.ocr)
+    controller = AdbGameController(cfg, logger=log)
+    monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
+    session = CloudSession(clock)
+    session.add_scene("select", [row("请选择排队队列"), row("普通队列", 750, 400),
+                                 row("预计等待>30分钟", 750, 450)])
+    session.scene = "select"
+    client = module.game.adb_transport.ServiceClient.return_value
+    client.hello = session.client.hello
+    client.closed = False
+    client.close.side_effect = lambda: setattr(client, "closed", True)
+
+    def respond(command, **params):
+        if command in {"mute", "shutdown"}:
+            return {"original_mode": "allowed"}, None
+        return session.request(command, **params)
+
+    client.request.side_effect = respond
+    module.ocr.ocr.recognize_multi_lines.side_effect = session.recognize
+    task = Mock(return_value=True)
+    monkeypatch.setattr(rewards, "run_daily_training", task)
+    bridge = Bridge()
+    result = entry.run(str(ROOT), "token", 34, "14", "iQOO", False, "DAILY",
+                       payload(adb_game_client="cloud"), False, True, "zh_CN", bridge, str(tmp_path / "frames"))
+
+    assert result == "cloud_app_input_unconfirmed"
+    assert task.call_count == 0
+    assert len(session.taps) == 3
+    assert all(b[1] - a[1] >= 5 for a, b in zip(session.taps, session.taps[1:]))
+    saved = json.loads((tmp_path / "frames" / "frames.json").read_text(encoding="utf-8"))
+    assert len(saved) == 1 and "云 App 页面持续未响应" in saved[0]["message"]
+    assert 0 < saved[0]["frame_time"] <= saved[0]["error_time"]
+    with Image.open(tmp_path / "frames" / saved[0]["file"]) as frame:
+        assert frame.size == (1280, 720)
+        assert frame.getpixel((400, 500)) == session.images["select"].getpixel((400, 500))
+        assert frame.getpixel((10, 10)) == (0, 0, 0)
+        assert frame.getpixel((40, 700)) == (0, 0, 0)
+    assert any(call[:2] == ("log", "INFO") and "已保存出错时的游戏画面 1 张" in call[2] for call in bridge.calls)
+    assert "capture_frame" not in vars(controller)
 
 
 def test_run_without_a_frame_folder_saves_nothing(entry, device, monkeypatch, tmp_path):
@@ -1480,3 +1856,281 @@ def test_close_still_shuts_down_when_restoring_audio_fails(entry, monkeypatch):
     client.close.assert_called_once_with()
     # 恢复没有确认，下次打开 App 时还要再检查一遍音频。
     assert ("audioRecoveryPending", False) not in bridge.calls
+
+
+def test_proguard_keeps_every_bridge_method_called_from_python():
+    source = (ROOT / "Android/app/src/main/python/android_task.py").read_text(encoding="utf-8")
+    proguard = (ROOT / "Android/app/proguard-rules.pro").read_text(encoding="utf-8")
+    called = set(re.findall(r"\bbridge\.([A-Za-z_][A-Za-z0-9_]*)\s*\(", source))
+    assert "cloudState" in called
+    kept = set(re.findall(r"\bpublic\s+\S+\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", proguard))
+    missing = sorted(called - kept)
+    assert not missing, f"proguard-rules.pro 缺少 TaskRun 成员保留规则：{missing}"
+
+
+@pytest.mark.parametrize("outcome", ["false", "raise"])
+def test_single_cloud_task_failure_reports_cloud_floating_ball(entry, device, monkeypatch, outcome):
+    import module.automation
+    from module.game import adb_cloud
+
+    automation = module.automation.auto
+    frame = full_screen()
+
+    def capture(*args, **kwargs):
+        automation.screenshot = frame
+        return frame, (0, 0, 1280, 720), 1
+
+    monkeypatch.setattr(automation, "take_screenshot", capture)
+    monkeypatch.setattr(
+        adb_cloud.ocr,
+        "recognize_multi_lines",
+        Mock(return_value=[[[[20, 20], [200, 20], [200, 50], [20, 50]], ("本次游戏：0小时7分钟", 0.99)]]),
+    )
+
+    def daily(on_summary):
+        if outcome == "raise":
+            raise RuntimeError("未识别到左上角徽标中的当前活跃度")
+        return False
+
+    monkeypatch.setattr(rewards, "run_daily_training", daily)
+    bridge = Bridge()
+
+    assert start(entry, "DAILY", bridge, adb_game_client="cloud") == "cloud_floating_ball"
+    assert any(call[:2] == ("log", "ERROR") and "悬浮球" in call[2] for call in bridge.calls)
+
+
+def test_device_wake_event_logs_level_and_syncs_panel_degradation(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    # 正常自动唤醒走 INFO，不改 panelOff
+    session.record_event({
+        "event": "device_wake", "trigger": "watchdog", "method": "power_manager",
+        "attempt": 1, "interactive_after": True, "panel_off": False, "tripped": False,
+    })
+    assert any(call[:2] == ("log", "INFO") and "device_wake" in call[2] for call in bridge.calls)
+    assert ("panelChanged", False) not in bridge.calls
+
+    # 唤醒后重关面板失败走 WARNING 并同步 bridge.panelChanged(False)
+    bridge.calls.clear()
+    session.record_event({
+        "event": "device_wake", "trigger": "watchdog", "method": "power_manager",
+        "attempt": 2, "interactive_after": True, "panel_reapplied": False, "panel_off": False, "tripped": False,
+    })
+    warnings = [call[2] for call in bridge.calls if call[:2] == ("log", "WARNING")]
+    assert any("device_wake" in line for line in warnings)
+    assert any("保持亮屏" in line for line in warnings)
+    assert ("panelChanged", False) in bridge.calls
+
+    # 触发熔断走 WARNING
+    bridge.calls.clear()
+    session.record_event({
+        "event": "device_wake", "trigger": "watchdog", "method": "none",
+        "attempt": 5, "interactive_after": False, "panel_off": False, "tripped": True,
+        "trip_reason": "too_many_wakes_in_window",
+    })
+    assert any(call[:2] == ("log", "WARNING") and "too_many_wakes_in_window" in call[2] for call in bridge.calls)
+
+
+@pytest.mark.parametrize("status_fails", [False, True])
+def test_device_asleep_records_power_status_snapshot_without_masking_error(entry, device, monkeypatch, status_fails):
+    client = module.game.adb_transport.ServiceClient.return_value
+    client.closed = False
+    power_snapshot = {
+        "interactive": False, "keyguard_locked": True, "panel_off": False,
+        "keep_awake": {"enabled": True, "ok": False, "wake_tripped": True},
+    }
+
+    def respond(command, **params):
+        if command == "status":
+            if status_fails:
+                raise module.game.adb_transport.AdbError("timeout", "status timed out")
+            return {"power": power_snapshot}, None
+        return {"original_mode": "allowed"}, None
+
+    client.request.side_effect = respond
+    monkeypatch.setattr(
+        rewards, "run_daily_training",
+        Mock(side_effect=module.game.adb_transport.AdbError("device_asleep", "the device is asleep")),
+    )
+    bridge = Bridge()
+
+    assert start(entry, "DAILY", bridge) == "device_asleep"
+    debug_lines = [call[2] for call in bridge.calls if call[:2] == ("log", "DEBUG")]
+    if status_fails:
+        assert any("息屏中止时读取设备电源快照失败" in line for line in debug_lines)
+    else:
+        assert any("息屏中止时设备电源快照" in line and "wake_tripped" in line for line in debug_lines)
+    commands = [call.args[0] for call in client.request.call_args_list]
+    assert "status" in commands
+    assert any(call.args == ("keep_awake",) and call.kwargs.get("on") is False for call in client.request.call_args_list)
+
+
+@pytest.mark.parametrize("failing_command", ["keep_awake", "mute"])
+@pytest.mark.parametrize("error_code", ["disconnected", "invalid_response"])
+def test_keep_awake_and_mute_transport_failure_aborts_before_launch(
+    entry, device, monkeypatch, failing_command, error_code,
+):
+    client = module.game.adb_transport.ServiceClient.return_value
+    controller = module.game.get_game_controller.return_value
+    bridge = Bridge()
+    client.closed = False
+    client.hello = {"features": ["keep_awake"]}
+
+    def respond(command, **params):
+        if command == failing_command:
+            client.closed = True
+            if error_code == "disconnected":
+                raise module.game.adb_transport.disconnected(f"{command}/receive, TimeoutError")
+            raise module.game.adb_transport.AdbError("invalid_response", "ADB 设备端服务返回了无效的响应")
+        return {"original_mode": "allow"}, None
+
+    client.request.side_effect = respond
+    run_task = Mock(return_value=True)
+    monkeypatch.setattr(rewards, "run_daily_training", run_task)
+
+    result = start(entry, "DAILY", bridge)
+
+    assert result == error_code
+    controller.start_game_process.assert_not_called()
+    run_task.assert_not_called()
+    if error_code == "disconnected":
+        reports = [call for call in bridge.calls if call[0] == "deviceDisconnected"]
+        assert len(reports) == 1 and f"{failing_command}/receive, TimeoutError" in reports[0][1]
+    if failing_command == "mute":
+        recovery_states = [args[1] for args in bridge.calls if args[0] == "audioRecoveryPending"]
+        assert recovery_states == [True]
+
+
+def test_mute_disconnect_through_real_socket_preserves_first_failure_without_bad_fd(entry, device, monkeypatch):
+    from threading import Thread
+    from tests.test_module.test_adb_backend import FakeS1
+
+    with FakeS1() as server:
+        server.token = "token"
+        server.features = ["frame_after_ns", "keep_awake"]
+        server.drop_command = "mute"
+        thread = Thread(target=lambda: server.serve_forever(poll_interval=0.01), daemon=True)
+        thread.start()
+        bridge = Bridge()
+        bridge.openDevice = lambda: server.server_address[1]
+        clients = []
+
+        def connect(*args, **kwargs):
+            client = DeviceServiceClient(*args, **kwargs)
+            clients.append(client)
+            return client
+
+        monkeypatch.setattr(module.game.adb_transport, "ServiceClient", connect)
+        controller = module.game.get_game_controller.return_value
+        run_task = Mock(return_value=True)
+        monkeypatch.setattr(rewards, "run_daily_training", run_task)
+        try:
+            result = start(entry, "DAILY", bridge)
+            assert result == "disconnected"
+            controller.start_game_process.assert_not_called()
+            run_task.assert_not_called()
+            commands = [request["cmd"] for request in server.requests]
+            assert "mute" in commands and "watchdog" not in commands
+            reports = [call for call in bridge.calls if call[0] == "deviceDisconnected"]
+            assert len(reports) == 1 and "mute/receive, EOFError" in reports[0][1]
+            error_logs = [call[2] for call in bridge.calls if call[:2] == ("log", "ERROR")]
+            assert any("mute/receive, EOFError" in line for line in error_logs)
+            assert all("Bad file descriptor" not in line for line in error_logs)
+        finally:
+            for client in clients:
+                client.close()
+            server.shutdown()
+            thread.join(timeout=2)
+            assert not thread.is_alive()
+
+
+def test_startup_input_unresponsive_event_forwards_to_bridge_without_watchdog_log(entry):
+    bridge = Bridge()
+    session = entry._AppSession(Mock(closed=False), bridge)
+
+    session.record_event({"event": "startup_input_unresponsive", "taps": 6, "elapsed_seconds": 30.2})
+
+    assert bridge.calls == [("startupInputUnresponsive",)]
+
+
+def test_touch_unresponsive_returns_code_and_saves_error_frame(entry, device, monkeypatch, tmp_path):
+    controller = module.game.get_game_controller.return_value
+    frame = Image.new("RGB", (1280, 720), (30, 40, 50))
+    controller.capture_frame.return_value = (frame, (0, 0, 1280, 720), 1)
+    module.ocr.ocr.recognize_multi_lines.return_value = []
+
+    def unresponsive_wait(ctrl, *_args, **_kwargs):
+        ctrl.capture_frame()
+        raise module.game.adb_transport.AdbError("touch_unresponsive", "标题界面连续点按无响应")
+
+    monkeypatch.setattr(module.game.adb_ready, "wait_for_game", unresponsive_wait)
+    bridge = Bridge()
+    frames_dir = tmp_path / "run-frames"
+
+    result = entry.run(
+        str(ROOT), "token", 36, "16", "PJX110", False, "DAILY", payload(),
+        False, True, "zh_CN", bridge, str(frames_dir),
+    )
+
+    assert result == "touch_unresponsive"
+    assert (frames_dir / "error-1.png").is_file()
+    index = json.loads((frames_dir / "frames.json").read_text(encoding="utf-8"))
+    assert len(index) == 1 and "标题界面连续点按无响应" in index[0]["message"]
+
+
+@pytest.mark.parametrize("already_collected", [False, True])
+def test_runtime_frame_timeout_collects_evidence_once_on_exit(entry, device, monkeypatch, already_collected):
+    from module.game import adb, adb_ready
+
+    now = 300.0
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=lambda s: None, time=lambda: now)
+    monkeypatch.setattr(adb, "time", clock)
+    monkeypatch.setattr(adb_ready, "wait_for_game", lambda *args, **kwargs: None)
+
+    controller = AdbGameController(SimpleNamespace(ui_profile="touch_720", adb_tap_ms=None), logger=log)
+    monkeypatch.setattr(module.game, "get_game_controller", lambda backend: controller)
+
+    bridge = Bridge()
+    client = module.game.adb_transport.ServiceClient.return_value
+    client.hello = {"features": ["keep_awake", "startup_snapshot", "display_focus_recovery"]}
+    client.closed = False
+    client.close.side_effect = lambda: setattr(client, "closed", True)
+    evidence_calls = []
+
+    def respond(command, **params):
+        if command == "create_display":
+            return {"display_id": 32}, None
+        if command == "events":
+            return {"events": [], "event_seq": 0}, None
+        if command == "startup_evidence":
+            evidence_calls.append(params)
+            return {
+                "game_layers": {"Layer(com.miHoYo.hkrpg)": ["frame=2585"]},
+                "target_window_focus": "game",
+                "process_state": {"pid": 21696, "status": "ok", "state": "D", "wchan": "do_freezer_trap", "cgroup_frozen": 1},
+            }, None
+        return {"original_mode": "allowed"}, None
+
+    client.request.side_effect = respond
+
+    def failing_task(**kwargs):
+        if already_collected:
+            controller.log_startup_evidence(now + 10)
+        raise module.game.adb_transport.AdbError("frame_timeout", "ADB 截图超时，未取得可用的游戏画面")
+
+    monkeypatch.setattr(rewards, "run_daily_training", failing_task)
+    result = entry.run(str(ROOT), "token", 36, "16", "TB323FU", False, "DAILY", payload(), False, True, "zh_CN", bridge)
+
+    assert result == "frame_timeout"
+    assert len(evidence_calls) == 1
+    if not already_collected:
+        assert evidence_calls[0].get("timeout_ms") == 5000
+    assert any(
+        call[:2] == ("log", "DEBUG") and "process_state" in call[2] and "do_freezer_trap" in call[2]
+        for call in bridge.calls
+    )
+
+
+
+
