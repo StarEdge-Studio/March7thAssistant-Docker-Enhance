@@ -431,14 +431,11 @@
           <div class="flex-1 overflow-y-auto space-y-2.5 pr-1 -mr-1">
             <div
               v-if="inviteManager.loading && inviteManager.list.length === 0"
-              class="py-10 flex flex-col items-center gap-2.5"
+              class="py-10 flex flex-col items-center gap-3"
               style="color: var(--m3-on-surface-variant);"
             >
-              <div
-                class="w-7 h-7 border-3 border-t-transparent rounded-full animate-spin"
-                style="border-color: var(--m3-primary); border-top-color: transparent;"
-              ></div>
-              <span class="text-xs">正在加载邀请链接...</span>
+              <M3LoadingIndicator size="md" variant="contained" label="正在加载邀请链接" />
+              <span class="text-xs font-medium">正在加载邀请链接...</span>
             </div>
 
             <div
@@ -613,12 +610,9 @@
               class="w-full h-full object-contain p-2 bg-white"
             />
 
-            <div v-else class="flex flex-col items-center gap-2.5" style="color: var(--m3-on-surface-variant);">
-              <div
-                class="w-8 h-8 border-3 border-t-transparent rounded-full animate-spin"
-                style="border-color: var(--m3-primary); border-top-color: transparent;"
-              ></div>
-              <span class="text-xs">正在准备二维码...</span>
+            <div v-else class="flex flex-col items-center gap-3" style="color: var(--m3-on-surface-variant);">
+              <M3LoadingIndicator size="lg" variant="contained" label="正在准备二维码" />
+              <span class="text-xs font-medium">正在准备二维码...</span>
             </div>
           </div>
 
@@ -675,6 +669,7 @@
 <script setup>
 import { onMounted, onUnmounted, reactive } from 'vue'
 import { useRouter } from 'vue-router'
+import M3LoadingIndicator from '../../components/m3e/M3LoadingIndicator.vue'
 import M3Switch from '../../components/m3e/M3Switch.vue'
 import { apiFetch, buildInviteUrl, canManualRun, confirmModal, copyText, notify, refreshStatus, store } from '../../state.js'
 

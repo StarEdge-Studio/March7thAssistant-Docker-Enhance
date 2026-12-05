@@ -20,10 +20,7 @@
               ? { backgroundColor: 'var(--m3-tertiary-container)', color: 'var(--m3-on-tertiary-container)', transitionTimingFunction: 'var(--m3-spring)' }
               : { backgroundColor: 'var(--m3-primary-container)', color: 'var(--m3-on-primary-container)', transitionTimingFunction: 'var(--m3-spring)' }"
           >
-            <svg v-if="store.scheduler.is_running" class="w-7 h-7 animate-spin" fill="none" viewBox="0 0 24 24">
-              <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
-              <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v3a5 5 0 00-5 5H4z"></path>
-            </svg>
+            <M3LoadingIndicator v-if="store.scheduler.is_running" size="md" variant="inherit" label="任务运行中" />
             <svg v-else class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z" />
             </svg>
@@ -196,8 +193,17 @@
               @click="selectHistoryLog(item)"
             >
               <div class="min-w-0">
-                <div class="font-bold text-xs sm:text-sm truncate">
-                  {{ item.account_name || item.account_id }}
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-bold text-xs sm:text-sm truncate">
+                    {{ item.account_name || item.account_id }}
+                  </span>
+                  <span
+                    v-if="item.task_id && item.task_id !== 'main'"
+                    class="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
+                    style="background-color: var(--m3-primary-container); color: var(--m3-on-primary-container);"
+                  >
+                    {{ item.task_name || item.task_id }}
+                  </span>
                 </div>
                 <div class="mt-1 text-[11px] font-mono opacity-75">
                   {{ item.start_time }}
@@ -368,8 +374,12 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import M3LoadingIndicator from '../../components/m3e/M3LoadingIndicator.vue'
+import { parseLogLine } from '../../logParser.js'
 import { apiFetch, canManualRun, confirmModal, fetchHistory as globalFetchHistory, notify, refreshStatus, store } from '../../state.js'
 
+const route = useRoute()
 const mobileTab = ref('log')
 const selectedRunAccount = ref('')
 const startingRun = ref(false)
@@ -389,7 +399,7 @@ let lineSeq = 0
 const MAX_DOM_LINES = 2500
 
 const levelOptions = [
-  { label: '全部', value: 'ALL', activeClass: 'bg-purple-600 text-white' },
+  { label: '全部', value: 'ALL', activeClass: 'bg-[var(--m3-primary)] text-[var(--m3-on-primary)]' },
   { label: 'INFO', value: 'INFO', activeClass: 'bg-emerald-600 text-white' },
   { label: 'WARN', value: 'WARNING', activeClass: 'bg-amber-600 text-white' },
   { label: 'ERROR', value: 'ERROR', activeClass: 'bg-rose-600 text-white' },
@@ -475,65 +485,6 @@ function formatDuration(startStr, endStr) {
   return `${m}分${rem}秒`
 }
 
-function parseLogLine(rawLine) {
-  const trimmed = rawLine.trim()
-  if (!trimmed) return null
-
-  if (
-    trimmed.includes('────────') ||
-    (trimmed.startsWith('==========') && trimmed.endsWith('=========='))
-  ) {
-    const cleanStage = trimmed.replace(/[─=]+/g, '').trim()
-    return {
-      id: ++lineSeq,
-      raw: rawLine,
-      isStage: true,
-      level: 'INFO',
-      time: '',
-      text: cleanStage || trimmed,
-    }
-  }
-
-  const pipeMatch = rawLine.match(/^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s*\|\s*(INFO|WARNING|WARN|ERROR|DEBUG|CRITICAL)\s*\|\s*(.*)$/i)
-  if (pipeMatch) {
-    const rawLv = pipeMatch[2].toUpperCase()
-    const normLv = rawLv === 'WARN' ? 'WARNING' : (rawLv === 'CRITICAL' ? 'ERROR' : rawLv)
-    const msgText = pipeMatch[3]
-    if (msgText.includes('────────')) {
-      return {
-        id: ++lineSeq,
-        raw: rawLine,
-        isStage: true,
-        level: 'INFO',
-        time: pipeMatch[1].split(/\s+/)[1] || '',
-        text: msgText.replace(/[─]+/g, '').trim(),
-      }
-    }
-    return {
-      id: ++lineSeq,
-      raw: rawLine,
-      isStage: false,
-      time: pipeMatch[1].split(/\s+/)[1] || pipeMatch[1],
-      level: normLv,
-      text: msgText,
-    }
-  }
-
-  let guessedLevel = 'INFO'
-  if (/error|exception|traceback|失败|异常/i.test(rawLine)) guessedLevel = 'ERROR'
-  else if (/warn|警告/i.test(rawLine)) guessedLevel = 'WARNING'
-  else if (/debug/i.test(rawLine)) guessedLevel = 'DEBUG'
-
-  return {
-    id: ++lineSeq,
-    raw: rawLine,
-    isStage: false,
-    time: '',
-    level: guessedLevel,
-    text: rawLine,
-  }
-}
-
 function appendRawLogContent(content, reset = false) {
   if (reset) {
     logEntries.value = []
@@ -543,8 +494,11 @@ function appendRawLogContent(content, reset = false) {
   const lines = content.split(/\r?\n/)
   const parsed = []
   for (const line of lines) {
-    const entry = parseLogLine(line)
-    if (entry) parsed.push(entry)
+    const entry = parseLogLine(line, lineSeq + 1)
+    if (entry) {
+      lineSeq = entry.id
+      parsed.push(entry)
+    }
   }
   if (parsed.length > 0) {
     const combined = logEntries.value.concat(parsed)
@@ -690,9 +644,12 @@ watch(
 
 let pollTimer = null
 onMounted(async () => {
-  // 1. 若已有缓存历史且尚未选定日志，立即自动选定最近的日志文件，提前渲染，避免界面等待
+  const queryLog = typeof route.query?.log === 'string' ? route.query.log.trim() : ''
+  // 1. 若已有缓存历史且尚未选定日志，立即自动选定目标或最近的日志文件，提前渲染，避免界面等待
   if (!selectedLogFile.value) {
-    if (store.scheduler.current_log_file) {
+    if (queryLog) {
+      selectLogFile(queryLog)
+    } else if (store.scheduler.current_log_file) {
       selectLogFile(store.scheduler.current_log_file)
     } else if (historyList.value.length > 0) {
       selectLogFile(historyList.value[0].log_file)

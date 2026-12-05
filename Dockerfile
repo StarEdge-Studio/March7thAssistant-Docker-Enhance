@@ -44,8 +44,8 @@ ENV MARCH7TH_BROWSER_DOWNLOAD_USE_MIRROR=false
 ENV MARCH7TH_AFTER_FINISH=Exit
 # 标记从 Docker 启动，避免控制台阻塞
 ENV MARCH7TH_DOCKER_STARTED=true
-# 前端设计语言主题：m3e (默认 Material 3 Expressive) 或 simple (轻量简洁版)
-ENV WEBUI_THEME=m3e
+# 默认 M3E 配色方案：march7th（可选 march7th / evernight / amber / jade / rose）
+ENV WEBUI_THEME=march7th
 
 WORKDIR /m7a
 
@@ -121,6 +121,9 @@ RUN M7A_DATA_DIR=/tmp/m7a-build-data python build.py --task ocr \
     && rm -rf /tmp/m7a-build-data \
     && rm -rf ./logs \
     && rm -f config.yaml
+
+# 显式固定运行期数据根目录为 /m7a，消除容器旧挂载提示并保持 ./logs:/m7a/logs 向后兼容
+ENV M7A_DATA_DIR=/m7a
 
 # ======================
 # arm64 browser env

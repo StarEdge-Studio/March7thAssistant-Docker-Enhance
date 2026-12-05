@@ -286,8 +286,8 @@
 
       <!-- 移动端 M3E Expressive Bottom Navigation Bar (带胶囊指示器) -->
       <nav
-        class="md:hidden fixed bottom-0 inset-x-0 z-30 h-20 border-t grid px-2 select-none"
-        :class="navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-3'"
+        class="md:hidden fixed bottom-0 inset-x-0 z-30 h-20 border-t grid px-1 select-none"
+        :class="navItems.length >= 5 ? 'grid-cols-5' : (navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-3')"
         style="background-color: var(--m3-surface-container); border-color: color-mix(in srgb, var(--m3-outline-variant) 45%, transparent);"
       >
         <router-link
@@ -300,7 +300,7 @@
             class="h-8 flex items-center justify-center rounded-[16px] group-active:rounded-[10px] transition-all duration-300"
             :style="isActiveRoute(item.to)
               ? {
-                  width: '64px',
+                  width: navItems.length >= 5 ? '50px' : '64px',
                   backgroundColor: 'var(--m3-secondary-container)',
                   color: 'var(--m3-on-secondary-container)',
                   transitionTimingFunction: 'var(--m3-spring)',
@@ -417,6 +417,12 @@ const navItems = computed(() => {
       icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.347a1.125 1.125 0 0 1 0 1.972l-11.54 6.347a1.125 1.125 0 0 1-1.667-.986V5.653Z"/></svg>`,
       badge: store.scheduler.is_running ? '运行中' : '',
       isRunningBadge: true,
+    },
+    {
+      to: '/special',
+      label: '专项任务',
+      shortLabel: '专项任务',
+      icon: `<svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 3v1.5M3 21v-6m0 0 2.77-.693a9 9 0 0 1 6.208.682l.108.054a9 9 0 0 0 6.086.71l3.114-.732a48.524 48.524 0 0 1-.005-10.499l-3.11.732a9 9 0 0 1-6.085-.711l-.108-.054a9 9 0 0 0-6.208-.682L3 4.5M3 15V4.5"/></svg>`,
     },
     {
       to: '/accounts',

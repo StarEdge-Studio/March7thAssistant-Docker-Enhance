@@ -41,11 +41,8 @@
       </div>
 
       <!-- OIDC 回调处理中 -->
-      <div v-if="callbackProcessing" class="mt-8 py-8 flex flex-col items-center justify-center gap-3 text-center">
-        <div
-          class="w-10 h-10 border-3 border-t-transparent rounded-full animate-spin"
-          style="border-color: var(--m3-primary); border-top-color: transparent;"
-        ></div>
+      <div v-if="callbackProcessing" class="mt-8 py-8 flex flex-col items-center justify-center gap-3.5 text-center">
+        <M3LoadingIndicator size="lg" variant="contained" label="正在验证授权凭证" />
         <p class="text-sm font-semibold" style="color: var(--m3-on-surface);">
           正在验证 {{ store.authBrand }} 授权凭证...
         </p>
@@ -67,7 +64,8 @@
           class="m3-btn m3-btn-filled w-full py-3.5 px-6 text-sm shadow-sm disabled:opacity-55"
           @click="startOidcLogin"
         >
-          <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <M3LoadingIndicator v-if="loading" size="xs" variant="inherit" />
+          <svg v-else class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z" />
           </svg>
           <span>{{ loading ? '正在跳转认证中心...' : `使用 ${store.authBrand} 账号登录` }}</span>
@@ -107,7 +105,8 @@
           :disabled="loading"
           class="m3-btn m3-btn-filled w-full py-3.5 px-6 text-sm shadow-sm disabled:opacity-55"
         >
-          {{ loading ? '正在验证...' : '进入系统' }}
+          <M3LoadingIndicator v-if="loading" size="xs" variant="inherit" />
+          <span>{{ loading ? '正在验证...' : '进入系统' }}</span>
         </button>
       </form>
     </div>
@@ -117,6 +116,7 @@
 <script setup>
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import M3LoadingIndicator from '../../components/m3e/M3LoadingIndicator.vue'
 import { apiFetch, loadAuthConfig, notify, setSession, store } from '../../state.js'
 
 const router = useRouter()

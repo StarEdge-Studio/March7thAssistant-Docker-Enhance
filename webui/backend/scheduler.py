@@ -21,6 +21,13 @@ SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 HISTORY_FILE = os.path.join(DATA_DIR, "run_history.json")
 LOGS_DIR = os.path.join(DATA_DIR, "logs")
 
+VALID_UI_THEMES = {"march7th", "evernight", "amber", "jade", "rose"}
+
+
+def normalize_ui_theme(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    return val if val in VALID_UI_THEMES else "march7th"
+
 ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 GAME_UID_RE = re.compile(r"UID[:：]\s*(\d{9})")
 
@@ -36,6 +43,8 @@ class Scheduler:
         self.current_account_name: Optional[str] = None
         self.current_run_id: Optional[str] = None
         self.current_log_file: Optional[str] = None
+        self.current_task_id: Optional[str] = None
+        self.current_task_name: Optional[str] = None
         self.current_process: Optional[subprocess.Popen] = None
         self.stop_requested: bool = False
         self.internet_retry_info: Optional[Dict[str, Any]] = None
@@ -90,6 +99,11 @@ class Scheduler:
             "allow_user_manual_run": True,
             "debug_mode": False,
             "global_log_level": "follow",  # "follow" (跟随账号配置) | "info" (仅INFO) | "debug" (详细)
+            "ui_theme": normalize_ui_theme(
+                os.environ.get("WEBUI_THEME")
+                or os.environ.get("WEBUI_FRONTEND")
+                or os.environ.get("WEBUI_UI")
+            ),
         }
         if os.path.exists(SETTINGS_FILE):
             try:
@@ -101,6 +115,7 @@ class Scheduler:
                 pass
         else:
             self._save_settings_unlocked(default_settings)
+        default_settings["ui_theme"] = normalize_ui_theme(default_settings.get("ui_theme"))
         return default_settings
 
     def _save_settings_unlocked(self, data: Dict[str, Any]) -> None:
@@ -119,11 +134,12 @@ class Scheduler:
             "allow_user_manual_run",
             "debug_mode",
             "global_log_level",
+            "ui_theme",
         }
         with self._lock:
             for k, v in new_settings.items():
                 if k in allowed_keys and v is not None:
-                    self.settings[k] = v
+                    self.settings[k] = normalize_ui_theme(v) if k == "ui_theme" else v
             self._save_settings_unlocked(self.settings)
             return dict(self.settings)
 
@@ -160,6 +176,8 @@ class Scheduler:
                 "current_account_name": self.current_account_name,
                 "current_run_id": self.current_run_id,
                 "current_log_file": self.current_log_file,
+                "current_task_id": self.current_task_id,
+                "current_task_name": self.current_task_name,
                 "stop_requested": self.stop_requested,
                 "internet_retry_info": self.internet_retry_info,
                 "settings": dict(self.settings),
@@ -169,7 +187,16 @@ class Scheduler:
         self,
         account_id: Optional[str] = None,
         allowed_account_ids: Optional[List[str]] = None,
+        task_id: Optional[str] = None,
+        task_label: Optional[str] = None,
     ) -> tuple[bool, str]:
+        clean_task_id = str(task_id).strip() if task_id else None
+        if clean_task_id == "main":
+            clean_task_id = None
+        clean_task_label = (str(task_label).strip() if task_label else "") or (
+            clean_task_id or "完整运行"
+        )
+
         with self._lock:
             if self.is_running:
                 return False, "当前已有任务正在运行中，请等待完成或先点击停止"
@@ -178,11 +205,13 @@ class Scheduler:
 
         t = threading.Thread(
             target=self._execute_queue,
-            args=(account_id, allowed_account_ids),
+            args=(account_id, allowed_account_ids, clean_task_id, clean_task_label),
             name="m7a-runner",
             daemon=True,
         )
         t.start()
+        if clean_task_id:
+            return True, f"专项任务「{clean_task_label}」已启动"
         return True, "任务队列已启动"
 
     def stop_run(self) -> tuple[bool, str]:
@@ -213,6 +242,8 @@ class Scheduler:
         self,
         target_account_id: Optional[str] = None,
         allowed_account_ids: Optional[List[str]] = None,
+        task_id: Optional[str] = None,
+        task_label: Optional[str] = None,
     ) -> None:
         try:
             accounts = account_manager.get_accounts()
@@ -257,7 +288,7 @@ class Scheduler:
                     log_path = os.path.join(LOGS_DIR, log_file)
                     with open(log_path, "w", encoding="utf-8") as f:
                         f.write(
-                            f"[{now_str}] ERROR 网络连通性检查失败（已重试 {max_retries} 次），放弃本轮任务执行。\n"
+                            f"{now_str} | ERROR | 网络连通性检查失败（已重试 {max_retries} 次），放弃本轮任务执行。\n"
                         )
                     with self._lock:
                         self.history.insert(
@@ -278,7 +309,7 @@ class Scheduler:
             for acc in queue:
                 if self.stop_requested:
                     break
-                self._run_single_account(acc)
+                self._run_single_account(acc, task_id=task_id, task_label=task_label)
         finally:
             cleanup_residual_m7a_processes()
             clear_stale_active_run_lock(force=True)
@@ -288,22 +319,33 @@ class Scheduler:
                 self.current_account_id = None
                 self.current_account_name = None
                 self.current_run_id = None
+                self.current_task_id = None
+                self.current_task_name = None
                 self.current_process = None
                 self.internet_retry_info = None
 
-    def _run_single_account(self, account: Dict[str, Any]) -> None:
+    def _run_single_account(
+        self,
+        account: Dict[str, Any],
+        task_id: Optional[str] = None,
+        task_label: Optional[str] = None,
+    ) -> None:
         acc_id = account["id"]
         acc_name = account.get("name", acc_id)
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         run_id = f"{ts}_{acc_id}"
         log_file = f"{run_id}.log"
         log_path = os.path.join(LOGS_DIR, log_file)
+        effective_task_id = task_id or "main"
+        effective_task_name = task_label or ("完整运行" if effective_task_id == "main" else effective_task_id)
 
         start_time_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         record = {
             "run_id": run_id,
             "account_id": acc_id,
             "account_name": acc_name,
+            "task_id": effective_task_id,
+            "task_name": effective_task_name,
             "start_time": start_time_str,
             "end_time": None,
             "status": "running",
@@ -315,6 +357,8 @@ class Scheduler:
             self.current_account_name = acc_name
             self.current_run_id = run_id
             self.current_log_file = log_file
+            self.current_task_id = effective_task_id
+            self.current_task_name = effective_task_name
             self.history.insert(0, record)
             self._save_history_unlocked()
 
@@ -328,6 +372,7 @@ class Scheduler:
         profile_dir = account_manager.get_profile_dir(acc_id)
 
         env = os.environ.copy()
+        env.setdefault("M7A_DATA_DIR", os.path.abspath("."))
         env["MARCH7TH_WEBUI_STARTED"] = "true"
         env["MARCH7TH_CONFIG_PATH"] = runtime_cfg_path
         env["MARCH7TH_USER_PROFILE_DIR"] = profile_dir
@@ -354,6 +399,7 @@ class Scheduler:
         try:
             with open(log_path, "w", encoding="utf-8") as lf:
                 lf.write(f"========== 开始执行账号: {acc_name} ({acc_id}) ==========\n")
+                lf.write(f"执行任务: {effective_task_name} ({effective_task_id})\n")
                 lf.write(f"启动时间: {start_time_str}\n")
                 lf.write(f"配置路径: {runtime_cfg_path}\n")
                 lf.write(f"数据目录: {profile_dir}\n")
@@ -361,7 +407,7 @@ class Scheduler:
                 lf.flush()
 
                 if debug_mode:
-                    self._run_debug_mock(lf, acc_name)
+                    self._run_debug_mock(lf, acc_name, effective_task_id, effective_task_name)
                     final_status = "stopped" if self.stop_requested else "success"
                 else:
                     popen_kwargs: Dict[str, Any] = {
@@ -378,8 +424,12 @@ class Scheduler:
                     else:
                         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
+                    cmd = [sys.executable, "-u", "main.py"]
+                    if task_id:
+                        cmd.append(task_id)
+
                     self.current_process = subprocess.Popen(
-                        [sys.executable, "-u", "main.py"],
+                        cmd,
                         **popen_kwargs,
                     )
 
@@ -419,7 +469,8 @@ class Scheduler:
             final_status = "error"
             try:
                 with open(log_path, "a", encoding="utf-8") as lf:
-                    lf.write(f"\n[WebUI 调度器异常] {type(e).__name__}: {e}\n")
+                    err_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                    lf.write(f"\n{err_ts} | ERROR | [WebUI 调度器异常] {type(e).__name__}: {e}\n")
             except Exception:
                 pass
         finally:
@@ -458,18 +509,35 @@ class Scheduler:
             )
             time.sleep(2)
 
-    def _run_debug_mock(self, lf, acc_name: str) -> None:
-        steps = [
-            f"2026-11-11 04:00:01 | INFO | [调试模式] 正在加载账号「{acc_name}」的独立配置...",
-            "2026-11-11 04:00:02 | INFO | ──────────────────── 阶段：启动云·星穹铁道 ────────────────────",
-            "2026-11-11 04:00:03 | INFO | 正在启动 chrome 浏览器 (Headless)...",
-            "2026-11-11 04:00:04 | INFO | 检测到登录成功，云游戏剩余时长：180 分钟",
-            "2026-11-11 04:00:05 | INFO | ──────────────────── 阶段：清开拓力 ────────────────────",
-            "2026-11-11 04:00:06 | INFO | 当前开拓力: 240/300，开始挑战拟造花萼（赤）...",
-            "2026-11-11 04:00:07 | INFO | ──────────────────── 阶段：每日实训与奖励领取 ────────────────────",
-            "2026-11-11 04:00:08 | INFO | 每日实训活跃度已满 500，成功领取星琼奖励！",
-            "2026-11-11 04:00:09 | INFO | 关闭浏览器成功",
-        ]
+    def _run_debug_mock(
+        self,
+        lf,
+        acc_name: str,
+        task_id: str = "main",
+        task_name: str = "完整运行",
+    ) -> None:
+        if task_id != "main":
+            steps = [
+                f"2026-11-11 04:00:01 | INFO | [调试模式] 正在加载账号「{acc_name}」的独立配置...",
+                f"2026-11-11 04:00:02 | INFO | ──────────────────── 阶段：启动专项任务「{task_name}」 ────────────────────",
+                "2026-11-11 04:00:03 | INFO | 正在启动 chrome 浏览器 (Headless)...",
+                "2026-11-11 04:00:04 | INFO | 检测到登录成功，已进入游戏大世界画面",
+                f"2026-11-11 04:00:05 | INFO | [调试模式] 正在模拟执行 {task_name} ({task_id})...",
+                f"2026-11-11 04:00:07 | INFO | [调试模式] {task_name} 执行完成！",
+                "2026-11-11 04:00:08 | INFO | 关闭浏览器成功",
+            ]
+        else:
+            steps = [
+                f"2026-11-11 04:00:01 | INFO | [调试模式] 正在加载账号「{acc_name}」的独立配置...",
+                "2026-11-11 04:00:02 | INFO | ──────────────────── 阶段：启动云·星穹铁道 ────────────────────",
+                "2026-11-11 04:00:03 | INFO | 正在启动 chrome 浏览器 (Headless)...",
+                "2026-11-11 04:00:04 | INFO | 检测到登录成功，云游戏剩余时长：180 分钟",
+                "2026-11-11 04:00:05 | INFO | ──────────────────── 阶段：清开拓力 ────────────────────",
+                "2026-11-11 04:00:06 | INFO | 当前开拓力: 240/300，开始挑战拟造花萼（赤）...",
+                "2026-11-11 04:00:07 | INFO | ──────────────────── 阶段：每日实训与奖励领取 ────────────────────",
+                "2026-11-11 04:00:08 | INFO | 每日实训活跃度已满 500，成功领取星琼奖励！",
+                "2026-11-11 04:00:09 | INFO | 关闭浏览器成功",
+            ]
         for line in steps:
             if self.stop_requested:
                 break

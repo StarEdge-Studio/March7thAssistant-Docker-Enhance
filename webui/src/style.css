@@ -91,6 +91,258 @@
     --m3-outline-variant: #48454f;
   }
 
+  /* Theme 2: 长夜星穹 · 深海靛 (evernight) */
+  :root[data-m3e-theme="evernight"] {
+    --m3-surface: #f7f9ff;
+    --m3-surface-dim: #d6dbe6;
+    --m3-surface-bright: #f7f9ff;
+    --m3-surface-container-lowest: #ffffff;
+    --m3-surface-container-low: #eff3fc;
+    --m3-surface-container: #e8edf7;
+    --m3-surface-container-high: #e2e7f2;
+    --m3-surface-container-highest: #dce1ec;
+    --m3-on-surface: #181c24;
+    --m3-on-surface-variant: #434752;
+
+    --m3-primary: #335599;
+    --m3-on-primary: #ffffff;
+    --m3-primary-container: #d8e4ff;
+    --m3-on-primary-container: #081e4f;
+
+    --m3-secondary: #515c74;
+    --m3-on-secondary: #ffffff;
+    --m3-secondary-container: #d5e0fa;
+    --m3-on-secondary-container: #121c30;
+
+    --m3-tertiary: #6e528c;
+    --m3-on-tertiary: #ffffff;
+    --m3-tertiary-container: #efdfff;
+    --m3-on-tertiary-container: #280f44;
+
+    --m3-outline: #747883;
+    --m3-outline-variant: #c4c8d4;
+  }
+
+  .dark[data-m3e-theme="evernight"] {
+    --m3-surface: #0d111a;
+    --m3-surface-dim: #0d111a;
+    --m3-surface-bright: #333844;
+    --m3-surface-container-lowest: #090c14;
+    --m3-surface-container-low: #141925;
+    --m3-surface-container: #1a202e;
+    --m3-surface-container-high: #232a3b;
+    --m3-surface-container-highest: #2d3446;
+    --m3-on-surface: #e2e7f2;
+    --m3-on-surface-variant: #c4c8d4;
+
+    --m3-primary: #a9c7ff;
+    --m3-on-primary: #06285e;
+    --m3-primary-container: #1e407b;
+    --m3-on-primary-container: #d8e4ff;
+
+    --m3-secondary: #b9c4dd;
+    --m3-on-secondary: #242e44;
+    --m3-secondary-container: #3a455b;
+    --m3-on-secondary-container: #d5e0fa;
+
+    --m3-tertiary: #dbb9ff;
+    --m3-on-tertiary: #3f245b;
+    --m3-tertiary-container: #543972;
+    --m3-on-tertiary-container: #efdfff;
+
+    --m3-outline: #8d919d;
+    --m3-outline-variant: #434752;
+  }
+
+  /* Theme 3: 星轨鎏金 · 琥珀暖阳 (amber) */
+  :root[data-m3e-theme="amber"] {
+    --m3-surface: #fffaf3;
+    --m3-surface-dim: #e5ddd0;
+    --m3-surface-bright: #fffaf3;
+    --m3-surface-container-lowest: #ffffff;
+    --m3-surface-container-low: #faf2e4;
+    --m3-surface-container: #f4ead9;
+    --m3-surface-container-high: #ede2d0;
+    --m3-surface-container-highest: #e7dcc9;
+    --m3-on-surface: #201b13;
+    --m3-on-surface-variant: #4f4539;
+
+    --m3-primary: #8a5400;
+    --m3-on-primary: #ffffff;
+    --m3-primary-container: #ffddb5;
+    --m3-on-primary-container: #2c1700;
+
+    --m3-secondary: #705b41;
+    --m3-on-secondary: #ffffff;
+    --m3-secondary-container: #fbdec1;
+    --m3-on-secondary-container: #271905;
+
+    --m3-tertiary: #51643f;
+    --m3-on-tertiary: #ffffff;
+    --m3-tertiary-container: #d4eabb;
+    --m3-on-tertiary-container: #102003;
+
+    --m3-outline: #817567;
+    --m3-outline-variant: #d3c5b4;
+  }
+
+  .dark[data-m3e-theme="amber"] {
+    --m3-surface: #17130d;
+    --m3-surface-dim: #17130d;
+    --m3-surface-bright: #3e382f;
+    --m3-surface-container-lowest: #110d08;
+    --m3-surface-container-low: #201b13;
+    --m3-surface-container: #252017;
+    --m3-surface-container-high: #302a20;
+    --m3-surface-container-highest: #3b342a;
+    --m3-on-surface: #ebe1d4;
+    --m3-on-surface-variant: #d3c5b4;
+
+    --m3-primary: #ffb95c;
+    --m3-on-primary: #482900;
+    --m3-primary-container: #683e00;
+    --m3-on-primary-container: #ffddb5;
+
+    --m3-secondary: #dec3a2;
+    --m3-on-secondary: #3e2e16;
+    --m3-secondary-container: #56442b;
+    --m3-on-secondary-container: #fbdec1;
+
+    --m3-tertiary: #b8cea2;
+    --m3-on-tertiary: #243514;
+    --m3-tertiary-container: #3a4c29;
+    --m3-on-tertiary-container: #d4eabb;
+
+    --m3-outline: #9b8e7f;
+    --m3-outline-variant: #4f4539;
+  }
+
+  /* Theme 4: 丹恒冷翠 · 青岚松竹 (jade) */
+  :root[data-m3e-theme="jade"] {
+    --m3-surface: #f5fbf8;
+    --m3-surface-dim: #d5ded9;
+    --m3-surface-bright: #f5fbf8;
+    --m3-surface-container-lowest: #ffffff;
+    --m3-surface-container-low: #ecf5f0;
+    --m3-surface-container: #e5efe9;
+    --m3-surface-container-high: #dfe9e3;
+    --m3-surface-container-highest: #d9e3dd;
+    --m3-on-surface: #171d1b;
+    --m3-on-surface-variant: #3f4945;
+
+    --m3-primary: #0c6b58;
+    --m3-on-primary: #ffffff;
+    --m3-primary-container: #a7f2dc;
+    --m3-on-primary-container: #002019;
+
+    --m3-secondary: #4a635b;
+    --m3-on-secondary: #ffffff;
+    --m3-secondary-container: #cce8de;
+    --m3-on-secondary-container: #062019;
+
+    --m3-tertiary: #406278;
+    --m3-on-tertiary: #ffffff;
+    --m3-tertiary-container: #c4e7ff;
+    --m3-on-tertiary-container: #001e2f;
+
+    --m3-outline: #6f7974;
+    --m3-outline-variant: #bec9c3;
+  }
+
+  .dark[data-m3e-theme="jade"] {
+    --m3-surface: #0e1513;
+    --m3-surface-dim: #0e1513;
+    --m3-surface-bright: #343b38;
+    --m3-surface-container-lowest: #09100e;
+    --m3-surface-container-low: #161e1b;
+    --m3-surface-container: #1a2320;
+    --m3-surface-container-high: #242e2a;
+    --m3-surface-container-highest: #2e3834;
+    --m3-on-surface: #dde4e0;
+    --m3-on-surface-variant: #bec9c3;
+
+    --m3-primary: #8bd6c0;
+    --m3-on-primary: #00382d;
+    --m3-primary-container: #005142;
+    --m3-on-primary-container: #a7f2dc;
+
+    --m3-secondary: #b1ccc2;
+    --m3-on-secondary: #1c352d;
+    --m3-secondary-container: #334b43;
+    --m3-on-secondary-container: #cce8de;
+
+    --m3-tertiary: #a8cbe4;
+    --m3-on-tertiary: #0d3448;
+    --m3-tertiary-container: #274a5f;
+    --m3-on-tertiary-container: #c4e7ff;
+
+    --m3-outline: #89938d;
+    --m3-outline-variant: #3f4945;
+  }
+
+  /* Theme 5: 卡芙卡 · 绯樱暮红 (rose) */
+  :root[data-m3e-theme="rose"] {
+    --m3-surface: #fff8f8;
+    --m3-surface-dim: #e4d7d9;
+    --m3-surface-bright: #fff8f8;
+    --m3-surface-container-lowest: #ffffff;
+    --m3-surface-container-low: #fdf0f1;
+    --m3-surface-container: #f7e9eb;
+    --m3-surface-container-high: #f1e3e5;
+    --m3-surface-container-highest: #ebd8db;
+    --m3-on-surface: #22191b;
+    --m3-on-surface-variant: #524346;
+
+    --m3-primary: #a33757;
+    --m3-on-primary: #ffffff;
+    --m3-primary-container: #ffd9e1;
+    --m3-on-primary-container: #3f0019;
+
+    --m3-secondary: #74565d;
+    --m3-on-secondary: #ffffff;
+    --m3-secondary-container: #ffdae2;
+    --m3-on-secondary-container: #2b151a;
+
+    --m3-tertiary: #795831;
+    --m3-on-tertiary: #ffffff;
+    --m3-tertiary-container: #ffddba;
+    --m3-on-tertiary-container: #2b1700;
+
+    --m3-outline: #847376;
+    --m3-outline-variant: #d6c2c5;
+  }
+
+  .dark[data-m3e-theme="rose"] {
+    --m3-surface: #191114;
+    --m3-surface-dim: #191114;
+    --m3-surface-bright: #41373a;
+    --m3-surface-container-lowest: #130c0e;
+    --m3-surface-container-low: #22181c;
+    --m3-surface-container: #271d21;
+    --m3-surface-container-high: #32272b;
+    --m3-surface-container-highest: #3d3135;
+    --m3-on-surface: #f0dee1;
+    --m3-on-surface-variant: #d6c2c5;
+
+    --m3-primary: #ffb1c5;
+    --m3-on-primary: #640c2b;
+    --m3-primary-container: #832040;
+    --m3-on-primary-container: #ffd9e1;
+
+    --m3-secondary: #e3bdc5;
+    --m3-on-secondary: #42292f;
+    --m3-secondary-container: #5b3f45;
+    --m3-on-secondary-container: #ffdae2;
+
+    --m3-tertiary: #eac090;
+    --m3-on-tertiary: #452b08;
+    --m3-tertiary-container: #5f411c;
+    --m3-on-tertiary-container: #ffddba;
+
+    --m3-outline: #9e8c90;
+    --m3-outline-variant: #524346;
+  }
+
   html {
     font-family: "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     -webkit-tap-highlight-color: transparent;
@@ -393,9 +645,53 @@
   animation: m3-blob-float 9s ease-in-out infinite;
 }
 
+/* 6. Material 3 Expressive Morphing Loading Indicator */
+@keyframes m3-loading-morph {
+  0%, 100% {
+    d: path("M 43.00 24.00 C 43.00 25.76 37.68 27.04 36.75 29.28 C 35.82 31.52 38.68 36.19 37.44 37.44 C 36.19 38.68 31.52 35.82 29.28 36.75 C 27.04 37.68 25.76 43.00 24.00 43.00 C 22.24 43.00 20.96 37.68 18.72 36.75 C 16.48 35.82 11.81 38.68 10.56 37.44 C 9.32 36.19 12.18 31.52 11.25 29.28 C 10.32 27.04 5.00 25.76 5.00 24.00 C 5.00 22.24 10.32 20.96 11.25 18.72 C 12.18 16.48 9.32 11.81 10.56 10.56 C 11.81 9.32 16.48 12.18 18.72 11.25 C 20.96 10.32 22.24 5.00 24.00 5.00 C 25.76 5.00 27.04 10.32 29.28 11.25 C 31.52 12.18 36.19 9.32 37.44 10.56 C 38.68 11.81 35.82 16.48 36.75 18.72 C 37.68 20.96 43.00 22.24 43.00 24.00 Z");
+  }
+  25% {
+    d: path("M 43.70 24.00 C 43.70 25.98 40.27 28.60 38.32 29.93 C 36.37 31.26 33.39 30.59 31.99 31.99 C 30.59 33.39 31.26 36.37 29.93 38.32 C 28.60 40.27 25.98 43.70 24.00 43.70 C 22.02 43.70 19.40 40.27 18.07 38.32 C 16.74 36.37 17.41 33.39 16.01 31.99 C 14.61 30.59 11.63 31.26 9.68 29.93 C 7.73 28.60 4.30 25.98 4.30 24.00 C 4.30 22.02 7.73 19.40 9.68 18.07 C 11.63 16.74 14.61 17.41 16.01 16.01 C 17.41 14.61 16.74 11.63 18.07 9.68 C 19.40 7.73 22.02 4.30 24.00 4.30 C 25.98 4.30 28.60 7.73 29.93 9.68 C 31.26 11.63 30.59 14.61 31.99 16.01 C 33.39 17.41 36.37 16.74 38.32 18.07 C 40.27 19.40 43.70 22.02 43.70 24.00 Z");
+  }
+  50% {
+    d: path("M 40.50 24.00 C 40.50 26.26 40.82 28.47 40.38 30.79 C 39.94 33.10 39.47 36.28 37.87 37.87 C 36.28 39.47 33.10 39.94 30.79 40.38 C 28.47 40.82 26.26 40.50 24.00 40.50 C 21.74 40.50 19.53 40.82 17.21 40.38 C 14.90 39.94 11.72 39.47 10.13 37.87 C 8.53 36.28 8.06 33.10 7.62 30.79 C 7.18 28.47 7.50 26.26 7.50 24.00 C 7.50 21.74 7.18 19.53 7.62 17.21 C 8.06 14.90 8.53 11.72 10.13 10.13 C 11.72 8.53 14.90 8.06 17.21 7.62 C 19.53 7.18 21.74 7.50 24.00 7.50 C 26.26 7.50 28.47 7.18 30.79 7.62 C 33.10 8.06 36.28 8.53 37.87 10.13 C 39.47 11.72 39.94 14.90 40.38 17.21 C 40.82 19.53 40.50 21.74 40.50 24.00 Z");
+  }
+  75% {
+    d: path("M 33.00 24.00 C 33.00 25.81 36.33 27.15 37.12 29.43 C 37.91 31.72 39.00 36.44 37.72 37.72 C 36.44 39.00 31.72 37.91 29.43 37.12 C 27.15 36.33 25.81 33.00 24.00 33.00 C 22.19 33.00 20.85 36.33 18.57 37.12 C 16.28 37.91 11.56 39.00 10.28 37.72 C 9.00 36.44 10.09 31.72 10.88 29.43 C 11.67 27.15 15.00 25.81 15.00 24.00 C 15.00 22.19 11.67 20.85 10.88 18.57 C 10.09 16.28 9.00 11.56 10.28 10.28 C 11.56 9.00 16.28 10.09 18.57 10.88 C 20.85 11.67 22.19 15.00 24.00 15.00 C 25.81 15.00 27.15 11.67 29.43 10.88 C 31.72 10.09 36.44 9.00 37.72 10.28 C 39.00 11.56 37.91 16.28 37.12 18.57 C 36.33 20.85 33.00 22.19 33.00 24.00 Z");
+  }
+}
+
+@keyframes m3-loading-rotate {
+  0% {
+    transform: rotate(0deg) scale(1);
+  }
+  25% {
+    transform: rotate(90deg) scale(1.04);
+  }
+  50% {
+    transform: rotate(180deg) scale(0.96);
+  }
+  75% {
+    transform: rotate(270deg) scale(1.04);
+  }
+  100% {
+    transform: rotate(360deg) scale(1);
+  }
+}
+
+.m3-loading-svg {
+  animation: m3-loading-rotate 2.6s var(--m3-emphasized) infinite;
+}
+
+.m3-loading-path {
+  animation: m3-loading-morph 2.6s var(--m3-emphasized) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .m3-stagger-item,
-  .m3-ambient-blob {
+  .m3-ambient-blob,
+  .m3-loading-svg,
+  .m3-loading-path {
     animation: none !important;
   }
   .m3-btn,

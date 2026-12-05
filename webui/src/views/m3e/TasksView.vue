@@ -93,12 +93,9 @@
     <!-- 加载中 -->
     <div
       v-else-if="loading"
-      class="m3-card p-14 flex flex-col items-center justify-center gap-3"
+      class="m3-card p-14 flex flex-col items-center justify-center gap-3.5"
     >
-      <div
-        class="w-9 h-9 border-3 border-t-transparent rounded-full animate-spin"
-        style="border-color: var(--m3-primary); border-top-color: transparent;"
-      ></div>
+      <M3LoadingIndicator size="lg" variant="contained" label="正在加载配置" />
       <span class="text-xs font-medium" style="color: var(--m3-on-surface-variant);">正在加载配置...</span>
     </div>
 
@@ -672,7 +669,7 @@
 
           <!-- 6. 日常任务 -->
           <template v-else-if="group.name === 'daily'">
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div class="m3-card-elevated p-4 flex items-center justify-between gap-3">
                 <span class="text-xs font-semibold" style="color: var(--m3-on-surface);">启用日常任务</span>
                 <M3Switch v-model="cfg.daily_enable" />
@@ -680,10 +677,6 @@
               <div class="m3-card-elevated p-4 flex items-center justify-between gap-3">
                 <span class="text-xs font-semibold" style="color: var(--m3-on-surface);">通过合成材料完成任务</span>
                 <M3Switch v-model="cfg.daily_material_enable" />
-              </div>
-              <div class="m3-card-elevated p-4 flex items-center justify-between gap-3">
-                <span class="text-xs font-semibold" style="color: var(--m3-on-surface);">通过姬子试用完成任务</span>
-                <M3Switch v-model="cfg.daily_himeko_try_enable" />
               </div>
             </div>
           </template>
@@ -908,6 +901,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
+import M3LoadingIndicator from '../../components/m3e/M3LoadingIndicator.vue'
 import M3Switch from '../../components/m3e/M3Switch.vue'
 import { apiFetch, confirmModal, notify, refreshStatus, store } from '../../state.js'
 
@@ -1004,7 +998,12 @@ const notifyProviders = [
   { name: 'telegram', title: 'Telegram', keys: ['enable', 'token', 'userid', 'api_url', 'proxies'] },
   { name: 'matrix', title: 'Matrix', keys: ['enable', 'homeserver', 'device_id', 'user_id', 'access_token', 'room_id', 'proxy', 'separately_text_media'] },
   { name: 'serverchanturbo', title: 'Server酱 Turbo', keys: ['enable', 'sctkey', 'channel', 'openid'] },
-  { name: 'serverchan3', title: 'Server酱 3', keys: ['enable', 'sendkey'] },
+  {
+    name: 'serverchan3',
+    title: 'Server酱 3 / Max',
+    keys: ['enable', 'sendkey'],
+    fieldLabels: { sendkey: 'SendKey（支持 sc3 / scx- Max）' },
+  },
   { name: 'bark', title: 'Bark', keys: ['enable', 'key', 'group', 'icon', 'isarchive', 'sound', 'url', 'copy', 'autocopy', 'cipherkey', 'ciphermethod'] },
   { name: 'smtp', title: 'SMTP', keys: ['enable', 'host', 'user', 'password', 'From', 'To', 'port', 'ssl', 'starttls', 'ssl_unverified'] },
   { name: 'onebot', title: 'OneBot', keys: ['enable', 'endpoint', 'token', 'user_id', 'group_id'] },

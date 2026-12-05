@@ -61,6 +61,23 @@ def _to_plain_data(obj: Any) -> Any:
     return obj
 
 
+def _dump_yaml_str(data: Any) -> str:
+    y = _create_yaml()
+    buf = io.StringIO()
+    y.dump(data, buf)
+    return buf.getvalue()
+
+
+def _write_yaml_atomic(file_path: str, data: Any) -> None:
+    y = _create_yaml()
+    tmp_path = file_path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        y.dump(data, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, file_path)
+
+
 def _deep_merge_ruamel(target: Any, source: Dict[str, Any]) -> Any:
     """将 source 字典递归合并到 ruamel CommentedMap 中，保留原有的注释结构。"""
     if not isinstance(source, dict) or not isinstance(target, dict):
@@ -68,6 +85,24 @@ def _deep_merge_ruamel(target: Any, source: Dict[str, Any]) -> Any:
     for k, v in source.items():
         if k in target and isinstance(target[k], dict) and isinstance(v, dict):
             _deep_merge_ruamel(target[k], v)
+        else:
+            target[k] = deepcopy(v)
+    return target
+
+
+def _merge_values_into_template(target: Any, source: Dict[str, Any]) -> Any:
+    """
+    仅将 source 中存在于最新模板 target 的配置值写入 target：
+    保留最新空配置模板（config.example.yaml + config.webui.example.yaml）的完整注释、分组结构与新增字段，
+    并自动剔除上游已删除的废弃旧键。
+    """
+    if not isinstance(source, dict) or not isinstance(target, dict):
+        return target
+    for k, v in source.items():
+        if k not in target:
+            continue
+        if isinstance(target[k], dict) and isinstance(v, dict):
+            _merge_values_into_template(target[k], v)
         else:
             target[k] = deepcopy(v)
     return target
@@ -357,11 +392,36 @@ class AccountManager:
 
     def _ensure_account_config_file(self, account_id: str) -> None:
         cfg_path = self.get_config_file_path(account_id)
+        base_map = self._load_example_commented_map()
         if not os.path.exists(cfg_path) or os.path.getsize(cfg_path) == 0:
-            base_map = self._load_example_commented_map()
-            y = _create_yaml()
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                y.dump(base_map, f)
+            _write_yaml_atomic(cfg_path, base_map)
+            return
+
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                old_text = f.read()
+        except OSError:
+            return
+
+        y = _create_yaml()
+        try:
+            user_data = y.load(old_text)
+        except Exception:
+            # 用户手动编辑存在 YAML 语法错误时保留原文件，不在启动阶段强行覆盖
+            return
+
+        if not isinstance(user_data, dict):
+            return
+
+        _merge_values_into_template(base_map, _to_plain_data(user_data))
+        new_text = _dump_yaml_str(base_map)
+        if new_text != old_text:
+            tmp_path = cfg_path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8", newline="") as f:
+                f.write(new_text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, cfg_path)
 
     def _ensure_all_account_files(self) -> None:
         with self._lock:
@@ -700,8 +760,8 @@ class AccountManager:
 
     def _load_merged_commented_config(self, account_id: str) -> Any:
         """
-        加载 example 配置作为基底，并将账号自己的配置文件合并在其之上。
-        返回带完整注释的 ruamel CommentedMap。
+        加载最新空配置模板（config.example.yaml + config.webui.example.yaml）作为基底，
+        仅把账号已有配置值写入该新模板，保留最新注释结构并剔除已废弃旧键。
         """
         self._ensure_account_config_file(account_id)
         base_map = self._load_example_commented_map()
@@ -711,7 +771,7 @@ class AccountManager:
             with open(cfg_path, "r", encoding="utf-8") as f:
                 user_data = y.load(f)
             if isinstance(user_data, dict):
-                _deep_merge_ruamel(base_map, _to_plain_data(user_data))
+                _merge_values_into_template(base_map, _to_plain_data(user_data))
         except Exception:
             pass
         return base_map
@@ -720,10 +780,7 @@ class AccountManager:
         """获取账号的完整合并配置（同时返回给简单模式用的 JSON dict 和给高级模式用的带注释 YAML 文本）。"""
         with self._lock:
             merged_map = self._load_merged_commented_config(account_id)
-            y = _create_yaml()
-            buf = io.StringIO()
-            y.dump(merged_map, buf)
-            raw_yaml = buf.getvalue()
+            raw_yaml = _dump_yaml_str(merged_map)
             plain_dict = _to_plain_data(merged_map)
             return {
                 "config": plain_dict,
@@ -731,24 +788,18 @@ class AccountManager:
             }
 
     def save_account_config_dict(self, account_id: str, new_config: Dict[str, Any]) -> Dict[str, Any]:
-        """从简单模式保存账号配置，将其合并到带注释的模板并持久化到账号独立 YAML。"""
+        """从简单模式保存账号配置，将其合并到最新带注释的空配置模板并持久化到账号独立 YAML。"""
         if not isinstance(new_config, dict):
             raise ValueError("配置必须是 JSON 对象")
         with self._lock:
             merged_map = self._load_merged_commented_config(account_id)
-            _deep_merge_ruamel(merged_map, new_config)
+            _merge_values_into_template(merged_map, new_config)
             cfg_path = self.get_config_file_path(account_id)
-            y = _create_yaml()
-            tmp_path = cfg_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                y.dump(merged_map, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, cfg_path)
+            _write_yaml_atomic(cfg_path, merged_map)
             return self.get_account_config(account_id)
 
     def save_account_config_raw(self, account_id: str, raw_yaml: str) -> Dict[str, Any]:
-        """从高级模式保存 YAML 文本，校验合法性后与 example 配置合并补全并写入账号独立配置文件。"""
+        """从高级模式保存 YAML 文本，校验合法性后仅把有效配置值写入最新带注释的空配置模板。"""
         y = _create_yaml()
         try:
             parsed = y.load(raw_yaml)
@@ -759,20 +810,11 @@ class AccountManager:
             raise ValueError("YAML 根节点必须是键值对映射 (Mapping)")
 
         with self._lock:
-            # 将用户编辑的 YAML 与 example 基底合并，既保留用户的修改和注释，又确保不丢失上游新增字段
+            # 始终以最新空配置模板作为输出骨架，保留最新注释与字段顺序，仅迁移有效配置值并剔除废弃键
             base_map = self._load_example_commented_map()
-            _deep_merge_ruamel(base_map, _to_plain_data(parsed))
-            # 如果用户保留了完整注释，优先在用户的 CommentedMap 上补齐缺失键
-            for k, v in base_map.items():
-                if k not in parsed:
-                    parsed[k] = deepcopy(v)
+            _merge_values_into_template(base_map, _to_plain_data(parsed))
             cfg_path = self.get_config_file_path(account_id)
-            tmp_path = cfg_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                y.dump(parsed, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, cfg_path)
+            _write_yaml_atomic(cfg_path, base_map)
             return self.get_account_config(account_id)
 
     def reset_account_config(self, account_id: str) -> Dict[str, Any]:
@@ -780,9 +822,7 @@ class AccountManager:
         with self._lock:
             base_map = self._load_example_commented_map()
             cfg_path = self.get_config_file_path(account_id)
-            y = _create_yaml()
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                y.dump(base_map, f)
+            _write_yaml_atomic(cfg_path, base_map)
             return self.get_account_config(account_id)
 
     def prepare_runtime_config(self, account_id: str) -> tuple[str, Dict[str, Any]]:
@@ -796,13 +836,7 @@ class AccountManager:
             for k, v in DOCKER_DEFAULT_OVERRIDES.items():
                 merged_map[k] = v
             runtime_path = self.get_runtime_config_path(account_id)
-            y = _create_yaml()
-            tmp_path = runtime_path + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                y.dump(merged_map, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, runtime_path)
+            _write_yaml_atomic(runtime_path, merged_map)
             return runtime_path, _to_plain_data(merged_map)
 
     def sync_runtime_state_back(
@@ -835,14 +869,9 @@ class AccountManager:
         if changed_fields:
             with self._lock:
                 merged_map = self._load_merged_commented_config(account_id)
-                _deep_merge_ruamel(merged_map, changed_fields)
+                _merge_values_into_template(merged_map, changed_fields)
                 cfg_path = self.get_config_file_path(account_id)
-                tmp_path = cfg_path + ".tmp"
-                with open(tmp_path, "w", encoding="utf-8") as f:
-                    y.dump(merged_map, f)
-                    f.flush()
-                    os.fsync(f.fileno())
-                os.replace(tmp_path, cfg_path)
+                _write_yaml_atomic(cfg_path, merged_map)
 
 
 account_manager = AccountManager()

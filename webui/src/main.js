@@ -1,75 +1,64 @@
-import { createApp, defineComponent, h } from 'vue'
+import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
 import './style.css'
 import { applyTheme, fetchCurrentUser, loadAuthConfig, refreshStatus, store } from './state.js'
 
-// Simple (经典轻量简洁版) 视图
-import SimpleLoginView from './views/LoginView.vue'
-import SimpleUnauthorizedView from './views/UnauthorizedView.vue'
-import SimpleDashboardView from './views/DashboardView.vue'
-import SimpleAccountsView from './views/AccountsView.vue'
-import SimpleTasksView from './views/TasksView.vue'
-import SimpleSettingsView from './views/SettingsView.vue'
-import SimpleInviteView from './views/InviteView.vue'
-
-// M3E (Material 3 Expressive) 视图
-import M3ELoginView from './views/m3e/LoginView.vue'
-import M3EUnauthorizedView from './views/m3e/UnauthorizedView.vue'
-import M3EDashboardView from './views/m3e/DashboardView.vue'
-import M3EAccountsView from './views/m3e/AccountsView.vue'
-import M3ETasksView from './views/m3e/TasksView.vue'
-import M3ESettingsView from './views/m3e/SettingsView.vue'
-import M3EInviteView from './views/m3e/InviteView.vue'
+// Material 3 Expressive (M3E) 视图
+import LoginView from './views/m3e/LoginView.vue'
+import UnauthorizedView from './views/m3e/UnauthorizedView.vue'
+import DashboardView from './views/m3e/DashboardView.vue'
+import SpecialView from './views/m3e/SpecialView.vue'
+import AccountsView from './views/m3e/AccountsView.vue'
+import TasksView from './views/m3e/TasksView.vue'
+import SettingsView from './views/m3e/SettingsView.vue'
+import InviteView from './views/m3e/InviteView.vue'
 
 applyTheme()
-
-function createThemedRouteComponent(M3EComp, SimpleComp) {
-  return defineComponent({
-    setup() {
-      return () => h(store.uiTheme === 'simple' ? SimpleComp : M3EComp)
-    },
-  })
-}
 
 const routes = [
   { path: '/', redirect: '/dashboard' },
   {
     path: '/login',
     name: 'login',
-    component: createThemedRouteComponent(M3ELoginView, SimpleLoginView),
+    component: LoginView,
     meta: { public: true },
   },
   {
     path: '/invite/:code',
     name: 'invite',
-    component: createThemedRouteComponent(M3EInviteView, SimpleInviteView),
+    component: InviteView,
     meta: { public: true },
   },
   {
     path: '/unauthorized',
     name: 'unauthorized',
-    component: createThemedRouteComponent(M3EUnauthorizedView, SimpleUnauthorizedView),
+    component: UnauthorizedView,
   },
   {
     path: '/dashboard',
     name: 'dashboard',
-    component: createThemedRouteComponent(M3EDashboardView, SimpleDashboardView),
+    component: DashboardView,
+  },
+  {
+    path: '/special',
+    name: 'special',
+    component: SpecialView,
   },
   {
     path: '/accounts',
     name: 'accounts',
-    component: createThemedRouteComponent(M3EAccountsView, SimpleAccountsView),
+    component: AccountsView,
   },
   {
     path: '/tasks',
     name: 'tasks',
-    component: createThemedRouteComponent(M3ETasksView, SimpleTasksView),
+    component: TasksView,
   },
   {
     path: '/settings',
     name: 'settings',
-    component: createThemedRouteComponent(M3ESettingsView, SimpleSettingsView),
+    component: SettingsView,
     meta: { adminOnly: true },
   },
 ]
@@ -128,6 +117,4 @@ router.beforeEach(async (to, from, next) => {
   next()
 })
 
-const app = createApp(App)
-app.use(router)
-app.mount('#app')
+createApp(App).use(router).mount('#app')

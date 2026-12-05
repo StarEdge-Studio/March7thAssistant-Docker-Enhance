@@ -34,9 +34,9 @@
 
 ## ✨ 核心特性
 
-* 🎨 **响应式双主题 Web 控制台（M3E / Simple）**
-  * **M3E 主题（默认）**：基于 Google **Material 3 Expressive** 规范打造，提供现代化的动态色彩容器、卡片式分组布局与流畅交互动效。
-  * **Simple 主题**：极简轻量的经典管理界面，可通过环境变量 `WEBUI_THEME=simple` 切换。
+* 🎨 **Material 3 Expressive (M3E) 多主题 Web 控制台**
+  * **M3E Expressive 设计系统**：基于 Google **Material 3 Expressive** 规范打造，配备动态色彩容器、弹簧微交互、形态渐变加载动画与卡片式分组布局。
+  * **5 套内置 M3E 配色主题**：支持「三月七 · 虹彩樱 (`march7th`)」「长夜星穹 · 深海靛 (`evernight`)」「星轨鎏金 · 琥珀暖阳 (`amber`)」「丹恒冷翠 · 青岚松竹 (`jade`)」「卡芙卡 · 绯樱暮红 (`rose`)」，可在「全局设置」中实时预览切换（均适配浅色与深色模式）。
   * **全端响应式适配**：同时适配移动端触控操作与桌面端大屏管理，移动端提供专属顶栏与底部胶囊导航，桌面端提供更宽敞的多栏视图与源码编辑体验。
 * 👥 **多用户与双轨权限认证（Token 密钥 / OIDC）**
   * **OIDC 统一身份认证**：配置 `OIDC_ENDPOINT`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET` 后即可启用 **OAuth 2.1 PKCE (`S256`)** 标准登录，支持同步用户头像与显示名称。
@@ -82,8 +82,8 @@ services:
     environment:
       - TZ=Asia/Shanghai
       - MARCH7TH_LOG_LEVEL=INFO
-      # 前端界面风格：m3e (默认 Material 3 Expressive) 或 simple (轻量简洁版)
-      - WEBUI_THEME=m3e
+      # 默认 M3E 配色方案（可选 march7th / evernight / amber / jade / rose，也可在 WebUI 全局设置中切换）
+      - WEBUI_THEME=march7th
       # ==========================================================
       # 认证模式一：Token 密钥认证（默认启用，未配置 OIDC 时生效）
       # ==========================================================
@@ -116,7 +116,7 @@ docker compose up -d
 
 | 环境变量 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `WEBUI_THEME` | `m3e` | 前端主题风格：`m3e`（Material 3 Expressive）或 `simple`（简洁版） |
+| `WEBUI_THEME` | `march7th` | 默认 M3E 配色方案（`march7th` / `evernight` / `amber` / `jade` / `rose`，可在全局设置中覆盖保存） |
 | `WEBUI_TOKEN` | `12345678` | Token 模式下的管理员登录密码（生产环境请务必修改） |
 | `OIDC_ENDPOINT` | 空 | OIDC Issuer 地址或 `.well-known/openid-configuration` 地址 |
 | `OIDC_CLIENT_ID` | 空 | OIDC 客户端 ID |

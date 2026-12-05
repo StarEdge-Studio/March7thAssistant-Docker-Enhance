@@ -68,11 +68,8 @@
       </div>
 
       <!-- 加载中 -->
-      <div v-if="loadingInvite" class="py-10 flex flex-col items-center justify-center gap-3">
-        <div
-          class="w-9 h-9 border-3 border-t-transparent rounded-full animate-spin"
-          style="border-color: var(--m3-primary); border-top-color: transparent;"
-        ></div>
+      <div v-if="loadingInvite" class="py-10 flex flex-col items-center justify-center gap-3.5">
+        <M3LoadingIndicator size="lg" variant="contained" label="正在验证邀请链接" />
         <span class="text-xs font-medium" style="color: var(--m3-on-surface-variant);">
           正在验证邀请链接...
         </span>
@@ -144,7 +141,8 @@
             class="m3-btn m3-btn-filled w-full py-3.5 px-6 text-sm shadow-sm disabled:opacity-55"
             @click="handleLoginAndBind"
           >
-            <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <M3LoadingIndicator v-if="submittingClaim" size="xs" variant="inherit" />
+            <svg v-else class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 0 1 1.242 7.244l-4.5 4.5a4.5 4.5 0 0 1-6.364-6.364l1.757-1.757m13.35-.622 1.757-1.757a4.5 4.5 0 0 0-6.364-6.364l-4.5 4.5a4.5 4.5 0 0 0 1.242 7.244" />
             </svg>
             <span>
@@ -270,12 +268,9 @@
             class="w-full h-full object-contain p-2 bg-white"
           />
 
-          <div v-else class="flex flex-col items-center gap-2.5" style="color: var(--m3-on-surface-variant);">
-            <div
-              class="w-8 h-8 border-3 border-t-transparent rounded-full animate-spin"
-              style="border-color: var(--m3-primary); border-top-color: transparent;"
-            ></div>
-            <span class="text-xs">正在准备二维码...</span>
+          <div v-else class="flex flex-col items-center gap-3" style="color: var(--m3-on-surface-variant);">
+            <M3LoadingIndicator size="lg" variant="contained" label="正在准备二维码" />
+            <span class="text-xs font-medium">正在准备二维码...</span>
           </div>
         </div>
 
@@ -356,6 +351,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import M3LoadingIndicator from '../../components/m3e/M3LoadingIndicator.vue'
 import { apiFetch, copyText, notify, refreshStatus, setSession } from '../../state.js'
 
 const route = useRoute()

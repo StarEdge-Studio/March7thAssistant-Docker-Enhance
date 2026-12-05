@@ -1,8 +1,22 @@
 import { reactive } from 'vue'
+import { DEFAULT_COLOR_THEME, normalizeColorTheme } from './themes.js'
+
+function resolveInitialColorTheme() {
+  if (typeof window !== 'undefined' && window.__M7A_COLOR_THEME__) {
+    return normalizeColorTheme(window.__M7A_COLOR_THEME__)
+  }
+  try {
+    const cached = localStorage.getItem('m7a_color_theme')
+    if (cached) return normalizeColorTheme(cached)
+  } catch {
+    // ignore storage access errors
+  }
+  return DEFAULT_COLOR_THEME
+}
 
 export const store = reactive({
-  // 前端设计语言主题: 'm3e' (Material 3 Expressive) | 'simple' (经典轻量简洁版)
-  uiTheme: (typeof window !== 'undefined' && window.__M7A_UI_THEME__ === 'simple') ? 'simple' : 'm3e',
+  // M3E 动态配色主题: 'march7th' | 'evernight' | 'amber' | 'jade' | 'rose'
+  colorTheme: resolveInitialColorTheme(),
 
   // 认证配置与当前会话
   authConfigLoaded: false,
@@ -38,6 +52,7 @@ export const store = reactive({
       allow_user_manual_run: true,
       debug_mode: false,
       global_log_level: 'follow',
+      ui_theme: DEFAULT_COLOR_THEME,
     },
   },
   accounts: [],
@@ -59,6 +74,19 @@ export const store = reactive({
   },
 })
 
+export function applyColorTheme(themeId) {
+  const normalized = normalizeColorTheme(themeId ?? store.colorTheme)
+  store.colorTheme = normalized
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-m3e-theme', normalized)
+  }
+  try {
+    localStorage.setItem('m7a_color_theme', normalized)
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function applyTheme() {
   if (store.darkMode) {
     document.documentElement.classList.add('dark')
@@ -67,6 +95,7 @@ export function applyTheme() {
     document.documentElement.classList.remove('dark')
     localStorage.setItem('m7a_theme', 'light')
   }
+  applyColorTheme(store.colorTheme)
 }
 
 export function toggleTheme() {
@@ -231,13 +260,13 @@ export async function loadAuthConfig() {
     store.authMode = cfg.mode || 'token'
     store.authBrand = cfg.brand || 'SSO'
     if (cfg.ui_theme) {
-      store.uiTheme = cfg.ui_theme === 'simple' ? 'simple' : 'm3e'
+      applyColorTheme(cfg.ui_theme)
     }
     store.authConfigLoaded = true
     return cfg
   } catch (e) {
     store.authConfigLoaded = true
-    return { mode: 'token', brand: '', ui_theme: store.uiTheme }
+    return { mode: 'token', brand: '', ui_theme: store.colorTheme }
   }
 }
 
@@ -258,7 +287,7 @@ export async function refreshStatus() {
   try {
     const data = await apiFetch('/api/status')
     if (data.ui_theme) {
-      store.uiTheme = data.ui_theme === 'simple' ? 'simple' : 'm3e'
+      applyColorTheme(data.ui_theme)
     }
     if (data.auth) {
       setSession(data.auth)

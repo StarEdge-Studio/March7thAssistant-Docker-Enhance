@@ -51,7 +51,8 @@
           class="m3-btn m3-btn-filled flex-1 py-3 px-4 text-sm disabled:opacity-55"
           @click="recheckPermission"
         >
-          {{ checking ? '正在检测...' : '重新检测权限' }}
+          <M3LoadingIndicator v-if="checking" size="xs" variant="inherit" />
+          <span>{{ checking ? '正在检测...' : '重新检测权限' }}</span>
         </button>
         <button
           type="button"
@@ -68,6 +69,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
+import M3LoadingIndicator from '../../components/m3e/M3LoadingIndicator.vue'
 import { clearSession, fetchCurrentUser, notify, store } from '../../state.js'
 
 const router = useRouter()
