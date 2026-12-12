@@ -514,8 +514,11 @@ class CloudGameController(GameControllerBase):
         if integrated or is_docker_started():  # 修复 Windows 部分情况下启动 Chrome 报错
             options.add_argument("--no-sandbox")
 
-        # 清理失效的断链 (Broken Symlinks) 防止浏览器无法启动
-        if is_docker_started():
+        if managed and os.getenv("MARCH7TH_WEBUI_STARTED") == "true":
+            from webui.backend.profiles import prepare_profile
+            prepare_profile(self.user_profile_path)
+        elif is_docker_started():
+            # 清理失效的断链 (Broken Symlinks) 防止浏览器无法启动
             singleton_files = ["SingletonCookie", "SingletonLock", "SingletonSocket"]
             for filename in singleton_files:
                 file_path = os.path.join(self.user_profile_path, filename)

@@ -4,39 +4,129 @@ import json
 import logging
 import os
 import re
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 import psutil
 
 from webui.backend.storage import atomic_write
 
+LOCAL_STORAGE_LIMIT = 5 * 1024 * 1024
+LOCAL_STORAGE_BACKUP = "leveldb.before-cleanup.zip"
 
-def prepare_profile(profile: Path):
-    # 不能趁浏览器运行时重置 Preferences 或删除锁。Chromium 自己创建新文件。
+
+def ensure_profile_idle(profile: Path):
+    """重置、修复和清理仅限本账号未被浏览器占用的目录。"""
+    if profile.resolve() == Path.cwd() or profile.is_symlink() or profile.is_junction():
+        raise ValueError("浏览器目录必须是独立的账号目录")
     expected = os.path.normcase(str(profile.resolve()))
     for proc in psutil.process_iter(["cmdline"]):
         args = proc.info["cmdline"] or []
-        if any(
-            arg.startswith("--user-data-dir=")
-            and os.path.normcase(os.path.abspath(arg.partition("=")[2])) == expected
-            for arg in args
-        ):
-            raise RuntimeError("此账号的浏览器仍在运行，请稍后再试")
-
-    profile.mkdir(parents=True, exist_ok=True)
-    for file in (profile / "Local State", profile / "Default/Preferences"):
-        try:
-            if isinstance(json.loads(file.read_text(encoding="utf-8")), dict):
+        for i, arg in enumerate(args):
+            if arg.startswith("--user-data-dir="):
+                value = arg.partition("=")[2]
+            elif arg == "--user-data-dir" and i + 1 < len(args):
+                value = args[i + 1]
+            else:
                 continue
-        except FileNotFoundError:
-            continue
-        except ValueError:
-            pass
-        backup = file.with_name(f"{file.name}.{time.time_ns()}.broken")
-        file.rename(backup)
-        logging.warning("已备份损坏的浏览器配置 %s", backup)
+            if os.path.normcase(os.path.abspath(value.strip('"'))) == expected:
+                raise RuntimeError("此账号的浏览器仍在运行，请稍后再试")
+
+
+def _directory(parent: Path, name: str) -> Path:
+    path = parent / name
+    if path.is_symlink() or path.is_junction():
+        raise ValueError(f"浏览器目录不能指向其他目录：{path}")
+    return path
+
+
+def _repair_json(file: Path, *, required: bool):
+    if file.is_symlink() or file.is_junction():
+        raise ValueError(f"浏览器配置不能使用链接：{file}")
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+        if not required or isinstance(data, dict):
+            return
+    except FileNotFoundError:
+        if required:
+            atomic_write(file, "{}")
+        return
+    except ValueError:
+        pass
+    backup = file.with_name(f"{file.name}.{time.time_ns()}.broken")
+    file.rename(backup)
+    logging.warning("已备份损坏的浏览器配置 %s", backup)
+    if required:
         atomic_write(file, "{}")
+
+
+def _backup_leveldb(profile: Path, files: list[Path]):
+    # 一起保留 CURRENT、MANIFEST 等文件，以便停服后整库还原。每个账号只保留最近一份。
+    tmp = tempfile.NamedTemporaryFile(dir=profile, suffix=".tmp", delete=False)
+    path = Path(tmp.name)
+    try:
+        with tmp:
+            with zipfile.ZipFile(tmp, "w") as archive:
+                for file in files:
+                    archive.write(file, file.name)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        path.replace(profile / LOCAL_STORAGE_BACKUP)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def cleanup_local_storage(profile: Path):
+    """沿用 main 的单文件阈值，只在浏览器离线且已备份整个数据库后移除超限文件。"""
+    try:
+        # 从备份还原时，可暂时停用该账号的大小检查，避免刚恢复的数据再次被移除。
+        if (profile / "keep-local-storage").is_file():
+            return
+        default = _directory(profile, "Default")
+        db = _directory(_directory(default, "Local Storage"), "leveldb")
+        if not db.is_dir():
+            return
+        files = list(db.iterdir())
+        if any(f.is_symlink() or not f.is_file() for f in files):
+            logging.warning("Local Storage 包含非常规文件，已跳过清理：%s", db)
+            return
+        large = [f for f in files if f.suffix in (".ldb", ".log") and f.stat().st_size > LOCAL_STORAGE_LIMIT]
+        if not large:
+            return
+        ensure_profile_idle(profile)
+        _backup_leveldb(profile, files)
+        logging.warning("将清理超过 5 MiB 的 Local Storage 文件，完整备份位于 %s", profile / LOCAL_STORAGE_BACKUP)
+        for file in large:
+            file.unlink()
+            logging.info("已备份并清理超过 5 MiB 的 Local Storage 文件：%s", file)
+    except (OSError, ValueError, RuntimeError, zipfile.LargeZipFile) as exc:
+        logging.warning("浏览器存储清理未完成，保留未处理的文件：%s", exc)
+
+
+def prepare_profile(profile: Path | str):
+    """在每次实际启动 Chrome 前检查，重试启动时也可修复上次失败留下的文件。"""
+    profile = Path(profile)
+    ensure_profile_idle(profile)
+    default = _directory(profile, "Default")
+    default.mkdir(parents=True, exist_ok=True)
+    for directory in (profile, default):
+        for file in directory.iterdir():
+            if file.name.endswith(".tmp") or file.name.startswith(".org.chromium.Chromium"):
+                if file.is_file() or file.is_symlink():
+                    try:
+                        file.unlink(missing_ok=True)
+                    except OSError as exc:
+                        logging.warning("无法清理浏览器临时文件 %s：%s", file, exc)
+
+    for file in (profile / "Local State", profile / "Default/Preferences"):
+        _repair_json(file, required=True)
+    for file in (default / "Secure Preferences", _directory(default, "Network") / "TransportSecurity"):
+        _repair_json(file, required=False)
+    for name in ("SingletonCookie", "SingletonLock", "SingletonSocket", "Default/LOCK"):
+        (profile / name).unlink(missing_ok=True)
+    cleanup_local_storage(profile)
 
 
 def extract_profile_identity(profile_dir: str) -> dict[str, str]:

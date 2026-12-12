@@ -19,6 +19,18 @@ python webui/main.py
 - `configs.py` 以用户 YAML 为基础补齐上游和 PushChan QQ 默认项。运行前保存快照，运行后只合并任务实际改变且用户没有同步编辑的值。不要在任务运行时删除 `runtime`。
 - 前端 `useTaskEditor.js` 管理加载、切换和版本冲突。简洁模式的字段映射仍集中在 `TasksView.vue`。扫码和日志分别由 `useQrLogin.js`、`useRunLogs.js` 管理。
 
+## 浏览器数据维护
+
+每次启动或重试前，`profiles.py` 会检查当前账号目录是否空闲，清理临时文件和浏览器残留锁。损坏的 `Local State` 和 `Default/Preferences` 会先改名为 `*.broken` 再重建。损坏的 `Secure Preferences` 和 `Network/TransportSecurity` 同样会备份，由浏览器重新生成。
+
+Local Storage 沿用单文件大于 5 MiB 的清理规则。Chrome 可能把多条数据写在一个文件里，移除时会连带丢失仍然有效的小条目，可能需要重新登录。这个规则也无法保证解决所有网页存储配额错误。清理前会在账号目录保存 `leveldb.before-cleanup.zip`，下一次发生清理时会替换这份备份。该文件可能含有登录信息，请勿对外分享。
+
+如需回退，先停服，把压缩包和当前 `Default/Local Storage/leveldb` 整个目录另存。在压缩包旁新建空文件 `keep-local-storage`（无扩展名），暂停该账号的超限文件清理。将压缩包解压到空的 `leveldb` 目录，确认 `CURRENT` 等文件直接位于该目录下，再启动服务验证。移除空文件后恢复自动清理。
+
+## 下游工作流
+
+镜像发布使用独立的 `build_docker_image.yml`（Build & Publish Docker Image Auto），同步上游使用 `sync_upstream.yml`。带数字前缀的上游工作流保留原样，在本仓库的 GitHub Actions 中维持禁用。手动构建开发分支时使用分支标签，只有 `main` 和稳定版本标签会更新 v2 的 `latest` 并执行旧版本清理。
+
 ## 回归测试
 
 ```sh

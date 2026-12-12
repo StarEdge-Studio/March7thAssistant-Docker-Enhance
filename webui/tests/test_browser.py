@@ -33,6 +33,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from module.game import cloud_game
 from module.game.cloud import CloudGameController
+from webui.backend.profiles import ensure_profile_idle, LOCAL_STORAGE_BACKUP
 
 assert cloud_game.cfg.notify_pushchanqq_openid == "local-test"
 assert cloud_game.cfg.control_backend == "cloud"
@@ -57,7 +58,17 @@ with ThreadingHTTPServer(("127.0.0.1", 0), LocalPage) as server:
     other = CloudGameController(cloud_game.cfg, cloud_game.logger)
     other.GAME_URL = cloud_game.GAME_URL
     try:
+        prefs = Path(profile) / "Default/Preferences"
+        prefs.parent.mkdir(parents=True, exist_ok=True)
+        prefs.write_text('{"broken":', encoding="utf-8")
         assert cloud_game.start_game_process(headless=True)
+        assert list(prefs.parent.glob("Preferences.*.broken"))
+        try:
+            ensure_profile_idle(Path(profile))
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("未识别正在运行的浏览器")
         cloud_game.driver.execute_script("localStorage.setItem('sample','one')")
         os.environ[key] = str(Path(profile).with_name("two"))
         assert other.start_game_process(headless=True)
@@ -68,7 +79,12 @@ with ThreadingHTTPServer(("127.0.0.1", 0), LocalPage) as server:
         assert cloud_game.driver.execute_script("return localStorage.getItem('sample')") == "one"
         os.environ[key] = profile
         assert cloud_game.stop_game()
+        # 在停机的临时数据库内增加一个未被索引引用的超限文件，验证重启前清理。
+        large = prefs.parent / "Local Storage/leveldb/obsolete.ldb"
+        with large.open("wb") as f:
+            f.truncate(6 * 1024 * 1024)
         assert cloud_game.start_game_process(headless=True)
+        assert not large.exists() and (Path(profile) / LOCAL_STORAGE_BACKUP).is_file()
         assert cloud_game.driver.execute_script("return localStorage.getItem('sample')") == "one"
     finally:
         other.stop_game()

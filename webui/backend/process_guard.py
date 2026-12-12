@@ -13,7 +13,7 @@ import psutil
 
 from utils.paths import LOGS
 from webui.backend.account_manager import account_manager
-from webui.backend.profiles import prepare_profile
+from webui.backend.profiles import cleanup_local_storage, ensure_profile_idle
 from webui.backend.storage import ROOT, write_json
 
 
@@ -73,7 +73,7 @@ jobs = JobSlot()
 @contextmanager
 def runtime(account_id, log_level="follow", reset=False):
     profile = account_manager.get_profile_dir(account_id)
-    prepare_profile(profile)
+    ensure_profile_idle(profile)
     if reset:
         account_manager.clear_profile_login_data(account_id)
     root = account_manager.prepare_runtime_config(account_id)
@@ -104,6 +104,8 @@ def runtime(account_id, log_level="follow", reset=False):
         yield root, env
     finally:
         account_manager.sync_runtime_state_back(account_id)
+        # run_child 已等待任务退出并回收进程。浏览器仍占用目录时留待下次启动处理。
+        cleanup_local_storage(profile)
 
 
 def _signal_group(pid, sig):

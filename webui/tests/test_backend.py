@@ -2,6 +2,7 @@ import datetime
 import os
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -260,21 +261,120 @@ def test_scoped_stop_continues_queue(client, monkeypatch):
     assert [h["status"] for h in scheduler.history] == ["success", "stopped"]
 
 
-def test_profile_repair_preserves_database(service, tmp_path):
+def test_profile_repairs_json_and_stale_files(isolated_data):
     from webui.backend.profiles import prepare_profile
 
-    profile = tmp_path / "private"
-    profile.mkdir()
+    profile = isolated_data / "profiles/one"
+    default = profile / "Default"
+    (default / "Network").mkdir(parents=True)
     prefs = profile / "Local State"
     prefs.write_text("{", encoding="utf-8")
-    db = profile / "Default/Local Storage/leveldb/demo.ldb"
-    db.parent.mkdir(parents=True)
-    with db.open("wb") as handle:
-        handle.truncate(6 * 1024 * 1024)
+    (default / "Preferences").touch()
+    (default / "Secure Preferences").write_text("{}", encoding="utf-8")
+    (default / "Network/TransportSecurity").write_text("[", encoding="utf-8")
+    stale = [
+        "SingletonLock",
+        "SingletonSocket",
+        "SingletonCookie",
+        "Default/LOCK",
+        "a.tmp",
+        "Default/.org.chromium.Chromium.x",
+    ]
+    for name in stale:
+        (profile / name).touch()
     prepare_profile(profile)
     assert prefs.read_text(encoding="utf-8") == "{}"
     assert next(profile.glob("Local State.*.broken")).read_text(encoding="utf-8") == "{"
-    assert db.stat().st_size == 6 * 1024 * 1024
+    assert (default / "Preferences").read_text(encoding="utf-8") == "{}"
+    assert (default / "Secure Preferences").read_text(encoding="utf-8") == "{}"
+    assert not (default / "Network/TransportSecurity").exists()
+    assert next((default / "Network").glob("TransportSecurity.*.broken")).read_bytes() == b"["
+    assert all(not (profile / name).exists() for name in stale)
+
+
+def test_profile_cleanup_threshold_backup_and_isolation(isolated_data):
+    from webui.backend.profiles import LOCAL_STORAGE_BACKUP, prepare_profile
+
+    profile = isolated_data / "profiles/one"
+    db = profile / "Default/Local Storage/leveldb"
+    db.mkdir(parents=True)
+    limit = 5 * 1024 * 1024
+    sizes = {
+        "big.ldb": limit + 1,
+        "big.log": limit + 5,
+        "keep.ldb": limit,
+        "keep.log": 1,
+        "MANIFEST-000001": limit + 1,
+        "CURRENT": 4,
+    }
+    for name, size in sizes.items():
+        with (db / name).open("wb") as f:
+            f.truncate(size)
+    other = isolated_data / "profiles/two/Default/Local Storage/leveldb/big.ldb"
+    other.parent.mkdir(parents=True)
+    with other.open("wb") as f:
+        f.truncate(limit + 1)
+    prepare_profile(profile)
+    prepare_profile(profile)
+    assert {f.name for f in db.iterdir()} == set(sizes) - {"big.ldb", "big.log"}
+    assert other.stat().st_size == limit + 1
+    with zipfile.ZipFile(profile / LOCAL_STORAGE_BACKUP) as backup:
+        assert {f.filename: f.file_size for f in backup.infolist()} == sizes
+        assert backup.testzip() is None
+        backup.extract("big.ldb", db)
+    (profile / "keep-local-storage").touch()
+    prepare_profile(profile)
+    assert (db / "big.ldb").stat().st_size == limit + 1
+
+
+def test_busy_profile_and_backup_failure_preserve_data(isolated_data, monkeypatch):
+    from types import SimpleNamespace
+
+    from webui.backend import profiles
+
+    profile = isolated_data / "profiles/busy"
+    db = profile / "Default/Local Storage/leveldb"
+    db.mkdir(parents=True)
+    lock = profile / "SingletonLock"
+    lock.touch()
+    large = db / "large.log"
+    with large.open("wb") as f:
+        f.truncate(6 * 1024 * 1024)
+    busy = SimpleNamespace(info={"cmdline": ["chrome", "--user-data-dir", str(profile)]})
+    monkeypatch.setattr(profiles.psutil, "process_iter", lambda _: [busy])
+    with pytest.raises(RuntimeError, match="仍在运行"):
+        profiles.prepare_profile(profile)
+    profiles.cleanup_local_storage(profile)
+    assert lock.is_file() and large.is_file()
+    assert not (profile / profiles.LOCAL_STORAGE_BACKUP).exists()
+
+    def full_disk(*args):
+        raise OSError("磁盘空间不足")
+
+    monkeypatch.setattr(profiles.psutil, "process_iter", lambda _: [])
+    monkeypatch.setattr(zipfile.ZipFile, "write", full_disk)
+    profiles.prepare_profile(profile)
+    assert large.is_file()
+    assert not list(profile.glob("*.tmp"))
+    assert not (profile / profiles.LOCAL_STORAGE_BACKUP).exists()
+
+
+def test_runtime_cleans_after_browser_exit(isolated_data):
+    from webui.backend.account_manager import account_manager
+    from webui.backend.process_guard import runtime
+    from webui.backend.profiles import LOCAL_STORAGE_BACKUP
+
+    aid = account_manager.add_account("Local")["id"]
+    profile = account_manager.get_profile_dir(aid)
+    db = profile / "Default/Local Storage/leveldb"
+    for name in ("old.log", "new.ldb"):
+        with runtime(aid):
+            db.mkdir(parents=True, exist_ok=True)
+            with (db / name).open("wb") as f:
+                f.truncate(6 * 1024 * 1024)
+        assert not (db / name).exists()
+        with zipfile.ZipFile(profile / LOCAL_STORAGE_BACKUP) as backup:
+            assert backup.namelist() == [name]
 
 
 def test_oidc_binding_uses_current_accounts(client, monkeypatch):
