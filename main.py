@@ -285,7 +285,7 @@ import time
 
 # ADB 自检通过设备端服务执行，无需 Windows 管理员权限。
 adb_check_only = args.task == "adb_check" and not args.workflow_name
-requires_admin = not adb_check_only
+requires_admin = not adb_check_only and os.getenv("MARCH7TH_WEBUI_STARTED") != "true"
 
 if sys.platform == 'win32':
     from utils.admin import is_user_admin

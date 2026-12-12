@@ -227,3 +227,9 @@ CLAUDE.md
 
 # Telemetry server
 telemetry_server/
+
+# WebUI
+/data/
+webui/data/
+webui/node_modules/
+webui/static/

@@ -255,7 +255,9 @@ class CloudGameController(GameControllerBase):
 
     def _prepare_browser_and_driver(self, browser_type: str, integrated: bool) -> tuple[str, str]:
         browser_root = os.path.abspath(self.BROWSER_INSTALL_PATH)
-        self.user_profile_path = os.path.join(paths.browser_profile_dir(browser_root), self.cfg.browser_type.capitalize())
+        self.user_profile_path = os.getenv("MARCH7TH_USER_PROFILE_DIR") or os.path.join(
+            paths.browser_profile_dir(browser_root), self.cfg.browser_type.capitalize()
+        )
         # 判断环境变量 MARCH7TH_BROWSER_PATH 和 MARCH7TH_DRIVER_PATH，同时存在时优先使用
         env_browser_path = os.environ.get("MARCH7TH_BROWSER_PATH")
         env_driver_path = os.environ.get("MARCH7TH_DRIVER_PATH")
@@ -394,12 +396,14 @@ class CloudGameController(GameControllerBase):
                 "--mute-audio",    # 后台静音
             ]
 
+        if os.getenv("MARCH7TH_USER_PROFILE_DIR"):
+            args += ["--no-first-run", "--no-default-browser-check", "--disable-sync", "--disable-breakpad"]
         if self.cfg.cloud_game_fullscreen_enable and not headless:
             args.append("--start-fullscreen")  # 全屏启动
         args.extend(self.cfg.browser_launch_argument)  # 用户自定义参数
         return args
 
-    def _connect_or_create_browser(self, headless=False, *, connect_only=False, preserve_existing=False) -> bool:
+    def _connect_or_create_browser(self, headless=False, *, connect_only=False, preserve_existing=False, retry=True) -> bool:
         """连接或创建小助手的浏览器，返回是否连接了已有浏览器。"""
         keep_existing = connect_only or preserve_existing
         existing = self.get_m7a_browsers() if connect_only else []
@@ -434,7 +438,8 @@ class CloudGameController(GameControllerBase):
             actual_port = self._find_available_port(configured_port)
             self.log_info(f"将使用端口 {actual_port} 启动浏览器")
 
-        if not os.path.exists(self.user_profile_path):
+        managed = os.getenv("MARCH7TH_USER_PROFILE_DIR")
+        if not os.path.exists(os.path.join(self.user_profile_path, "Default", "Local Storage") if managed else self.user_profile_path):
             first_run = True
 
         if browser_type == "chrome":
@@ -509,8 +514,11 @@ class CloudGameController(GameControllerBase):
         if integrated or is_docker_started():  # 修复 Windows 部分情况下启动 Chrome 报错
             options.add_argument("--no-sandbox")
 
-        # 清理失效的断链 (Broken Symlinks) 防止浏览器无法启动
-        if is_docker_started():
+        if managed and os.getenv("MARCH7TH_WEBUI_STARTED") == "true":
+            from webui.backend.profiles import prepare_profile
+            prepare_profile(self.user_profile_path)
+        elif is_docker_started():
+            # 清理失效的断链 (Broken Symlinks) 防止浏览器无法启动
             singleton_files = ["SingletonCookie", "SingletonLock", "SingletonSocket"]
             for filename in singleton_files:
                 file_path = os.path.join(self.user_profile_path, filename)
@@ -528,6 +536,12 @@ class CloudGameController(GameControllerBase):
             self.driver = webdriver_type(service=service, options=options)
             self.log_debug("浏览器启动成功")
         except SessionNotCreatedException as e:
+            if managed:
+                service.stop()
+                if retry and not self.get_m7a_browsers():
+                    self.log_warning(f"首次启动浏览器失败，将重试一次: {e}")
+                    return self._connect_or_create_browser(headless, preserve_existing=preserve_existing, retry=False)
+                raise RuntimeError(f"启动账号浏览器失败: {e}") from e
             self.log_error(f"浏览器启动失败: {e}")
             # 清理残留文件，防止浏览器无法启动
             if is_docker_started():
@@ -991,6 +1005,10 @@ class CloudGameController(GameControllerBase):
 
     def _clean_at_exit(self) -> None:
         """关闭本次启动模式对应的后台浏览器，独立接管只释放驱动。"""
+        if os.getenv("MARCH7TH_USER_PROFILE_DIR"):
+            if self.driver is not None:
+                self.stop_game()
+            return
         if self._preserve_browser_on_exit:
             self._release_attached_driver()
             return
@@ -1041,6 +1059,9 @@ class CloudGameController(GameControllerBase):
 
             if browser_tag not in cmdline:
                 continue
+            profile = os.getenv("MARCH7TH_USER_PROFILE_DIR")
+            if profile and f"--user-data-dir={profile}" not in cmdline:
+                continue
 
             if headless is not None:
                 is_headless = "--headless=new" in cmdline
@@ -1066,6 +1087,9 @@ class CloudGameController(GameControllerBase):
             except Exception:
                 pass
 
+        # WebUI 的驱动由当前 WebDriver 和父进程管理，不按共享的可执行文件路径清理。
+        if os.getenv("MARCH7TH_USER_PROFILE_DIR"):
+            return closed_proc
         # 也尝试关闭与当前 driver_path 对应的 chromedriver 进程
         closed = self._terminate_chromedriver_processes()
         if closed:
@@ -2078,8 +2102,8 @@ class CloudGameController(GameControllerBase):
         - 如果已开启兼容模式: 直接重连
         - 如果未开启兼容模式: 弹窗提示用户选择 (退出游戏 / 开启兼容模式 / 下载客户端)
         """
-        ls = json.loads(self.driver.execute_script("return JSON.stringify(localStorage)"))
-        cloud = json.loads(ls.get("cg_hkrpg_cn_cloudData", "{}"))
+        raw_cloud = self.driver.execute_script("return localStorage.getItem('cg_hkrpg_cn_cloudData')")
+        cloud = json.loads(raw_cloud or "{}")
         cloud.setdefault("value", {})
         save = json.loads(cloud["value"].get("RPGCloudSave", "{}") or "{}")
         int_dicts = save.get("IntDicts", {})
@@ -2100,16 +2124,7 @@ class CloudGameController(GameControllerBase):
 
         save["IntDicts"] = int_dicts
         cloud["value"]["RPGCloudSave"] = json.dumps(save)
-        ls["cg_hkrpg_cn_cloudData"] = json.dumps(cloud)
-
-        # # 开启兼容模式
-        # app_settings = json.loads(ls.get("clgm_web_app_settings_hkrpg_cn", "{}"))
-        # app_settings["compatibleModeSwitch"] = True
-        # ls["clgm_web_app_settings_hkrpg_cn"] = json.dumps(app_settings)
-        # self.log_debug("设置兼容模式为开启")
-
-        for k, v in ls.items():
-            self.driver.execute_script(f"localStorage.setItem('{k}', arguments[0]);", v)
+        self.driver.execute_script("localStorage.setItem('cg_hkrpg_cn_cloudData', arguments[0]);", json.dumps(cloud))
 
     def stop_game(self) -> bool:
         """退出游戏，关闭浏览器"""
@@ -2121,6 +2136,20 @@ class CloudGameController(GameControllerBase):
                 self.log_debug(f"已删除残留的二维码图片: {os.path.abspath(qr_filename)}")
         except Exception as e:
             self.log_debug(f"删除二维码图片失败（可忽略）: {e}")
+
+        if os.getenv("MARCH7TH_USER_PROFILE_DIR"):
+            # quit 会关闭窗口并停止驱动，避免先 CLOSE 再向已失效的会话发送命令。
+            driver, self.driver = self.driver, None
+            if driver is not None:
+                try:
+                    driver.command_executor._client_config.timeout = 10
+                    driver.quit()
+                    self.log_info("关闭浏览器成功")
+                except Exception as exc:
+                    self.log_warning(f"退出账号浏览器失败: {exc}")
+                    self.close_all_m7a_browser()
+                    return False
+            return True
 
         if self.driver:
             driver = self.driver
