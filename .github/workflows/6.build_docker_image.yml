@@ -6,14 +6,13 @@ name: Build & Publish Docker Image
 on:
   workflow_dispatch:
   push:
-    branches: [main]
     tags:
       - "v*.*.*"
 
 # 环境变量：定义 Docker 镜像仓库和镜像名称
 env:
   REGISTRY: ghcr.io # 使用 GitHub Container Registry
-  IMAGE_NAME: ${{ github.repository }}-v2 # 保留旧版部署使用的无后缀镜像
+  IMAGE_NAME: ${{ github.repository }} # 镜像名称使用仓库全名
 
 jobs:
   build-and-push:
@@ -60,8 +59,8 @@ jobs:
             type=sha,prefix={{branch}}-,enable=${{ github.ref_type != 'tag' }}
             # 标签推送时保留完整标签名（如 v1.0.0）
             type=ref,event=tag
-            # 从开发分支手动构建时只发布分支版本，不更新已有部署的 latest。
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && !contains(github.ref_name, '-')) }}
+            # 仅在推送稳定版标签时添加 latest 标签（不包含 -beta、-rc 等预发布版本）
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' && !contains(github.ref, '-') }}
           flavor: |
             latest=false
 
@@ -78,15 +77,3 @@ jobs:
           cache-to: type=gha,mode=max # 将构建缓存写入 GitHub Actions，mode=max 表示缓存所有层
           provenance: false # 禁用 provenance 元数据生成，避免产生额外的 unknown/unknown 镜像
           sbom: false # 禁用 SBOM（软件物料清单）生成，避免产生额外的 unknown/unknown 镜像
-
-      # 步骤 6: 自动清理旧版本镜像
-      - name: Delete old image versions
-        if: github.ref == 'refs/heads/main' || (github.ref_type == 'tag' && !contains(github.ref_name, '-'))
-        continue-on-error: true
-        uses: actions/delete-package-versions@v5
-        with:
-          package-name: ${{ github.event.repository.name }}-v2
-          package-type: 'container'
-          min-versions-to-keep: 5
-          delete-only-untagged-versions: 'false'
-          ignore-versions: '^(latest|main)$'
