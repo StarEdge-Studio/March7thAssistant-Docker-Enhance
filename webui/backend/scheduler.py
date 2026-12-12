@@ -1,4 +1,3 @@
-import codecs
 import datetime
 import logging
 import os
@@ -10,10 +9,12 @@ from typing import Any
 
 from webui.backend.account_manager import account_manager
 from webui.backend.process_guard import jobs, run_child, runtime
+from webui.backend.run_logs import ANSI_ESCAPE_RE, LOG_LIMIT, prune_logs, read_log_tail
 from webui.backend.storage import DATA_DIR, LOGS_DIR, read_json, write_json
 
 SETTINGS_FILE = DATA_DIR / "settings.json"
 HISTORY_FILE = DATA_DIR / "run_history.json"
+HISTORY_LIMIT = 80
 VALID_UI_THEMES = {"default", "march7th", "evernight", "tenghuang", "firefly", "cyrene"}
 
 
@@ -24,7 +25,6 @@ def normalize_ui_theme(raw: Any) -> str:
     return val if val in VALID_UI_THEMES else "default"
 
 
-ANSI_ESCAPE_RE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
 GAME_UID_RE = re.compile(r"UID[:：]\s*(\d{9})")
 
 
@@ -74,13 +74,14 @@ class Scheduler:
         self.current = None
         self.internet_retry_info = None
         self.settings = self._load_settings()
-        self.history = read_json(HISTORY_FILE, [])[:100]
+        self.history = read_json(HISTORY_FILE, [])
 
     def start(self):
         with self._lock:
             jobs.closed = False
             self._shutdown.clear()
             self._cleanup_stale_running_states()
+            prune_logs(self.history)
             self._timer_thread = threading.Thread(target=self._schedule_loop, name="m7a-scheduler", daemon=True)
             self._timer_thread.start()
 
@@ -105,7 +106,7 @@ class Scheduler:
                             f.write("\n[WebUI] 服务重启，上次运行未正常结束。\n")
                     except OSError:
                         logging.exception("无法写入上次运行中断记录")
-        if changed:
+        if changed or len(self.history) > HISTORY_LIMIT:
             self._save_history_unlocked()
         for acc in account_manager.get_accounts():
             if acc.get("last_run_status") == "running":
@@ -152,8 +153,12 @@ class Scheduler:
             return dict(updated)
 
     def _save_history_unlocked(self):
-        self.history = self.history[:100]
-        write_json(HISTORY_FILE, self.history)
+        kept, expired = self.history[:HISTORY_LIMIT], self.history[HISTORY_LIMIT:]
+        # 先持久化索引，写入失败时保留旧记录对应的文件。
+        write_json(HISTORY_FILE, kept)
+        self.history = kept
+        if expired:
+            prune_logs(kept, expired)
 
     def get_history_for_context(self, role, account_ids):
         with self._lock:
@@ -424,67 +429,10 @@ class Scheduler:
                 logging.exception("检查定时任务失败")
             self._shutdown.wait(10)
 
-    def read_log_chunk(
-        self,
-        log_file: str,
-        offset: int = 0,
-        max_bytes: int = 131072,
-    ) -> dict[str, Any]:
-        """
-        增量或尾部读取日志文件，大幅降低浏览器端轮询日志时的带宽与内存消耗。
-        offset < 0 或首次未传时，若文件超过 max_bytes 则自动从尾部截取。
-        """
-        safe_name = os.path.basename(log_file)
-        log_path = os.path.join(LOGS_DIR, safe_name)
-        if not os.path.exists(log_path):
-            return {
-                "log_file": safe_name,
-                "content": "",
-                "offset": 0,
-                "next_offset": 0,
-                "total_size": 0,
-                "truncated": False,
-            }
-
-        total_size = os.path.getsize(log_path)
-        truncated = False
-        read_start = max(0, offset)
-
-        if offset < 0 or (offset == 0 and total_size > max_bytes):
-            read_start = max(0, total_size - max_bytes)
-            truncated = read_start > 0
-
-        if read_start >= total_size:
-            return {
-                "log_file": safe_name,
-                "content": "",
-                "offset": read_start,
-                "next_offset": total_size,
-                "total_size": total_size,
-                "truncated": False,
-            }
-
-        with open(log_path, "rb") as f:
-            f.seek(read_start)
-            raw_bytes = f.read(max_bytes)
-            next_offset = f.tell()
-
-        # 若从文件中间截断，丢弃首行可能被截半的 UTF-8 字符
-        if truncated and b"\n" in raw_bytes:
-            first_nl = raw_bytes.find(b"\n")
-            raw_bytes = raw_bytes[first_nl + 1 :]
-
-        decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        content = ANSI_ESCAPE_RE.sub("", decoder.decode(raw_bytes, final=next_offset >= total_size))
-        next_offset -= len(decoder.getstate()[0])
-        return {
-            "log_file": safe_name,
-            "content": content,
-            "offset": read_start,
-            "next_offset": next_offset,
-            "total_size": total_size,
-            "truncated": truncated,
-        }
+    def read_log_chunk(self, log_file: str, offset=0, max_bytes=LOG_LIMIT, include_debug=False):
+        current = self.current
+        running = bool(current and current["log_file"] == log_file)
+        return read_log_tail(LOGS_DIR / Path(log_file).name, offset, max_bytes, include_debug, running)
 
 
 scheduler = Scheduler()

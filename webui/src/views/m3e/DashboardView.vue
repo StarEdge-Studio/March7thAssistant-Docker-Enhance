@@ -256,8 +256,9 @@
               :class="showDebug
                 ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/50 shadow-[0_0_12px_rgba(6,182,212,0.25)]'
                 : 'bg-white/5 text-slate-400 hover:text-slate-200 border border-white/5'"
-              :title="showDebug ? 'DEBUG 调试日志已开启（全部视图中可见）' : '点击开启 DEBUG 调试日志（默认隐藏）'"
-              @click="showDebug = !showDebug"
+              :aria-pressed="showDebug"
+              :title="showDebug ? '重新加载并隐藏 DEBUG 日志' : '重新加载并包含 DEBUG 日志'"
+              @click="toggleDebug"
             >
               <span
                 class="w-1.5 h-1.5 rounded-full transition-all duration-200"
@@ -298,7 +299,7 @@
         <!-- 当前查看的文件信息条 -->
         <div class="px-4 py-1.5 bg-black/30 border-b border-white/5 flex items-center justify-between text-[11px] text-slate-400 font-mono">
           <span class="truncate">{{ selectedLogFile || '尚未选择日志文件' }}</span>
-          <span v-if="logTruncated" class="text-amber-300 shrink-0 ml-2">已截取尾部最新 128KB</span>
+          <span v-if="logTruncated" class="text-amber-300 shrink-0 ml-2">仅显示最近 256 KiB</span>
         </div>
 
         <!-- 日志内容滚动区 -->
@@ -388,7 +389,7 @@ const startingRun = ref(false)
 const stoppingRun = ref(false)
 
 const {
-  historyList, selectedLogFile, logEntries, logTruncated, fetchHistory, selectLogFile, downloadCurrentLog,
+  historyList, selectedLogFile, logEntries, logTruncated, showDebug, fetchHistory, selectLogFile, downloadCurrentLog,
 } = useRunLogs(route, () => {
   if (autoScroll.value) scrollToBottom()
 })
@@ -404,11 +405,10 @@ const levelOptions = [
   { label: 'ERROR', value: 'ERROR', activeClass: 'bg-rose-600 text-white' },
 ]
 
-// DEBUG 级别独立开关，默认关闭；开启状态下全部 (ALL) 里才会显示 debug
-const showDebug = ref(localStorage.getItem('m7a_show_debug') === 'true')
-watch(showDebug, (val) => {
-  localStorage.setItem('m7a_show_debug', String(val))
-})
+function toggleDebug() {
+  showDebug.value = !showDebug.value
+  if (showDebug.value) activeLevel.value = 'ALL'
+}
 
 const enabledAccountsCount = computed(() => {
   return store.accounts.filter((a) => a.enabled).length
@@ -420,14 +420,7 @@ const filteredLogEntries = computed(() => {
     // 阶段分割横幅保留
     if (item.isStage) return true
 
-    // 全部模式下，仅在开启 DEBUG 开关时才显示 DEBUG 日志，默认隐藏
-    if (activeLevel.value === 'ALL') {
-      if (!showDebug.value && item.level === 'DEBUG') {
-        return false
-      }
-    } else if (item.level !== activeLevel.value) {
-      return false
-    }
+    if (activeLevel.value !== 'ALL' && item.level !== activeLevel.value) return false
 
     if (kw && !item.raw.toLowerCase().includes(kw)) {
       return false

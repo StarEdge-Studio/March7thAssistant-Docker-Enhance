@@ -28,6 +28,11 @@ services:
       # - OIDC_ADMIN_USERNAME=admin
     network_mode: "bridge"
     shm_size: 2g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # 镜像已经使用 tini 作为进程入口
     stop_grace_period: 25s
     restart: unless-stopped

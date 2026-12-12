@@ -19,6 +19,7 @@ def test_editor_and_navigation(service, monkeypatch):
     from selenium.webdriver.support.ui import Select, WebDriverWait
 
     from webui.backend.account_manager import account_manager
+    from webui.backend.storage import LOGS_DIR
 
     def qr_child(args, env, cancel, timeout, control):
         assert cancel.wait(10)
@@ -29,6 +30,9 @@ def test_editor_and_navigation(service, monkeypatch):
     b = account_manager.add_account("Bob")["id"]
     other = account_manager.add_account("Other")["id"]
     before = account_manager.get_account_config(a)["config"]["build_target_enable"]
+    LOGS_DIR.mkdir(exist_ok=True)
+    sample = LOGS_DIR / "sample.log"
+    sample.write_bytes(b"12:00:00 | INFO | visible-info\n12:00:01 | DEBUG | hidden-debug\n")
     options = webdriver.ChromeOptions()
     options.binary_location = os.environ["WEBUI_TEST_BROWSER"]
     options.add_argument("--headless=new")
@@ -44,6 +48,9 @@ def test_editor_and_navigation(service, monkeypatch):
         try:
             wait = WebDriverWait(browser, 10)
             wait.until(lambda _: server.started)
+            service.scheduler.history = [
+                dict(run_id="sample", account_id=a, log_file=sample.name, status="running", start_time="2026-11-01 12:00:00")
+            ]
             base = f"http://127.0.0.1:{sock.getsockname()[1]}/#/"
             browser.get(base + "login")
 
@@ -57,9 +64,24 @@ def test_editor_and_navigation(service, monkeypatch):
 
             field = find("form input")
             browser.execute_script("localStorage.setItem('m7a_notice_accepted_admin_v1', '1')")
+            browser.execute_script("localStorage.setItem('m7a_show_debug', 'true')")
             field.send_keys("test-admin")
             find("form button[type=submit]").click()
             find("main select")
+            wait.until(lambda _: "visible-info" in find("main").text)
+            assert "hidden-debug" not in find("main").text
+            find('button[title*="DEBUG"][aria-pressed=false]').click()
+            wait.until(lambda _: "hidden-debug" in find("main").text)
+            find('button[title*="DEBUG"][aria-pressed=true]').click()
+            wait.until(lambda _: "visible-info" in find("main").text and "hidden-debug" not in find("main").text)
+            # 两次增量各自不到 256 KiB，合并后应按字节淘汰最早的行。
+            for marker in ("first-batch", "last-batch"):
+                with sample.open("ab") as stream:
+                    stream.write((marker + "中文" * 22500 + "\n").encode())
+                wait.until(lambda _: marker in find("main").get_attribute("textContent"))
+            text = find("main").get_attribute("textContent")
+            assert "256 KiB" in text and "first-batch" not in text
+            service.scheduler.history[0]["status"] = "success"
             browser.get(base + "tasks?account_id=" + a)
             switch = "main button[role=switch]"
             find(switch).click()

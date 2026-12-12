@@ -18,6 +18,7 @@ from webui.backend.auth import (
     require_authorized,
 )
 from webui.backend.configs import RUNTIME_OVERRIDES
+from webui.backend.run_logs import LOG_LIMIT
 from webui.backend.scheduler import scheduler
 from webui.backend.storage import LOGS_DIR
 
@@ -250,11 +251,12 @@ def api_get_history(ctx: AuthContext = Depends(require_authorized)):
 def api_get_log_chunk(
     log_file: str,
     offset: int = Query(0, description="读取起始字节偏移量，负数表示仅读取尾部"),
-    max_bytes: int = Query(131072, ge=4096, le=1048576),
+    max_bytes: int = Query(LOG_LIMIT, ge=4096, le=LOG_LIMIT),
+    include_debug: bool = Query(False, description="包含 DEBUG 级别日志"),
     ctx: AuthContext = Depends(require_authorized),
 ):
     safe_name = _verify_log_access(ctx, log_file)
-    return scheduler.read_log_chunk(safe_name, offset=offset, max_bytes=max_bytes)
+    return scheduler.read_log_chunk(safe_name, offset=offset, max_bytes=max_bytes, include_debug=include_debug)
 
 
 @router.get("/api/logs/{log_file}/download")
