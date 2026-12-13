@@ -4869,7 +4869,15 @@ msgstr "예상 SHA-256"
 msgid "实际 SHA-256"
 msgstr "실제 SHA-256"
 
-#: module/update/update_engine.py:368
+#: module/update/update_engine.py:400
+msgid "正在扫描更新文件..."
+msgstr "업데이트 파일 검색 중..."
+
+#: module/update/update_engine.py:658
+msgid "正在比对文件内容..."
+msgstr "파일 내용 비교 중..."
+
+#: module/update/update_engine.py:641
 msgid "正在检测文件占用..."
 msgstr "파일 사용 여부 확인 중..."
 
@@ -14206,6 +14214,23 @@ msgstr "PlayCover의 붕괴: 스타레일 시작 시간이 초과되었습니다
 msgid "PlayCover 后端暂不支持复制文本"
 msgstr "PlayCover 백엔드는 아직 텍스트 복사를 지원하지 않습니다."
 
+#: module/overview/history.py:147
+msgid "运行超时，请查看日志或调整超时时间。"
+msgstr "실행 시간이 초과되었습니다. 로그를 확인하거나 제한 시간을 조정하세요."
+
+#: module/overview/history.py:151
+#, python-brace-format
+msgid "已完成 {done} 项，{failed} 项失败。"
+msgstr "{done}개 완료, {failed}개 실패."
+
+#: module/overview/snapshot.py:71
+msgid "本次任务已跳过"
+msgstr "이번 작업을 건너뛰었습니다"
+
+#: module/overview/plan.py:19
+msgid "每日实训奖励"
+msgstr "일일 훈련 보상"
+
 #: app/card/playcover_setting_cards.py:10
 msgid "逐项检查这台 Mac 能不能通过 PlayCover 运行，不会启动游戏"
 msgstr "이 Mac에서 PlayCover로 실행할 수 있는지 항목별로 점검합니다. 게임은 실행하지 않습니다"
@@ -14413,3 +14438,7 @@ msgstr "두 게임이 동시에 실행 중입니다. 하나만 남겨 두면 연
 #: module/accounts/reasons.py:5
 msgid "本周期已完成"
 msgstr "이번 주기에 이미 완료됨"
+
+#: module/docs/catalog.py:31
+msgid "PlayCover（macOS）"
+msgstr "PlayCover (macOS)"

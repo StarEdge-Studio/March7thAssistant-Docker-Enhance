@@ -4362,7 +4362,15 @@ msgstr ""
 msgid "正在关闭相关进程..."
 msgstr ""
 
-#: module/update/update_engine.py:368
+#: module/update/update_engine.py:400
+msgid "正在扫描更新文件..."
+msgstr ""
+
+#: module/update/update_engine.py:658
+msgid "正在比对文件内容..."
+msgstr ""
+
+#: module/update/update_engine.py:641
 msgid "正在检测文件占用..."
 msgstr ""
 
@@ -13806,6 +13814,22 @@ msgstr ""
 msgid "PlayCover 后端暂不支持复制文本"
 msgstr ""
 
+#: module/overview/history.py:147
+msgid "运行超时，请查看日志或调整超时时间。"
+msgstr ""
+
+#: module/overview/history.py:151
+msgid "已完成 {done} 项，{failed} 项失败。"
+msgstr ""
+
+#: module/overview/snapshot.py:71
+msgid "本次任务已跳过"
+msgstr ""
+
+#: module/overview/plan.py:19
+msgid "每日实训奖励"
+msgstr ""
+
 #: app/card/playcover_setting_cards.py:10
 msgid "逐项检查这台 Mac 能不能通过 PlayCover 运行，不会启动游戏"
 msgstr ""
@@ -14002,4 +14026,8 @@ msgstr ""
 
 #: module/accounts/reasons.py:5
 msgid "本周期已完成"
+msgstr ""
+
+#: module/docs/catalog.py:31
+msgid "PlayCover（macOS）"
 msgstr ""

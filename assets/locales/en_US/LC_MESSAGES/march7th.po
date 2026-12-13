@@ -4972,7 +4972,15 @@ msgstr "Expected SHA-256"
 msgid "实际 SHA-256"
 msgstr "Actual SHA-256"
 
-#: module/update/update_engine.py:368
+#: module/update/update_engine.py:400
+msgid "正在扫描更新文件..."
+msgstr "Scanning update files..."
+
+#: module/update/update_engine.py:658
+msgid "正在比对文件内容..."
+msgstr "Comparing file contents..."
+
+#: module/update/update_engine.py:641
 msgid "正在检测文件占用..."
 msgstr "Checking for file locks..."
 
@@ -14859,6 +14867,23 @@ msgstr ""
 msgid "PlayCover 后端暂不支持复制文本"
 msgstr "The PlayCover backend can't copy text yet."
 
+#: module/overview/history.py:147
+msgid "运行超时，请查看日志或调整超时时间。"
+msgstr "The run timed out. Check the log or adjust the time limit."
+
+#: module/overview/history.py:151
+#, python-brace-format
+msgid "已完成 {done} 项，{failed} 项失败。"
+msgstr "Completed {done} steps. Failed steps: {failed}."
+
+#: module/overview/snapshot.py:71
+msgid "本次任务已跳过"
+msgstr "Task skipped"
+
+#: module/overview/plan.py:19
+msgid "每日实训奖励"
+msgstr "Daily Training rewards"
+
 #: app/card/playcover_setting_cards.py:10
 msgid "逐项检查这台 Mac 能不能通过 PlayCover 运行，不会启动游戏"
 msgstr ""
@@ -15101,3 +15126,7 @@ msgstr "Both games are running. Keep only one open to check the connection"
 #: module/accounts/reasons.py:5
 msgid "本周期已完成"
 msgstr "Already completed in this cycle"
+
+#: module/docs/catalog.py:31
+msgid "PlayCover（macOS）"
+msgstr "PlayCover (macOS)"
