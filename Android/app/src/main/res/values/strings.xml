@@ -44,6 +44,7 @@
     <string name="permission_inactive">未运行</string>
     <string name="permission_denied">未授权</string>
     <string name="permission_ready">已就绪</string>
+    <string name="permission_outdated">版本太旧</string>
     <string name="permission_checking_root">正在检查 Root 权限</string>
     <string name="install_shizuku_offline">离线安装</string>
     <string name="shizuku_releases">官方发布页</string>
@@ -55,7 +56,7 @@
     <string name="shizuku_android17_empty_list">官方 Shizuku 在 Android 17 上，首页会显示「已授权 0 个应用」，点进去列表也是空的。这是显示问题，不代表没有授权，以这里显示的「已就绪」为准。</string>
     <string name="shizuku_android17_stop_warning">这台手机是 Android 17，装的 Shizuku 版本太旧，在 Android 17 上打开游戏后不久就会停止服务，就算显示已就绪也一样。请换成内置的兼容版：先点「卸载原版」，卸载后回到这里点「离线安装」，再重新配对、启动和授权。两者签名不同，不卸载会提示安装冲突。</string>
     <string name="shizuku_install_failed">无法准备 Shizuku 安装包，请重试。</string>
-    <string name="open_shizuku">打开授权管理</string>
+    <string name="open_shizuku">打开 %1$s</string>
     <string name="authorize">授权</string>
     <string name="check_root">检查 Root</string>
     <string name="shizuku_manual">Shizuku 激活教程</string>
@@ -110,6 +111,10 @@
     <string name="evernight_mascot_hint">"别戳啦！本姑娘头好晕( ꩜ ᯅ ꩜;)"</string>
     <string name="evernight_theme_shortcut">界面主题</string>
     <string name="theme_evernight">长夜</string>
+    <string name="pill_configure">待设置</string>
+    <string name="home_configure">还需完成设置</string>
+    <string name="home_no_steps">当前没有可执行的内容。请到「任务」页选择要做的事。</string>
+    <string name="home_missing_client">没有找到所选的游戏客户端。请先安装，或在「设置」中选择已安装的客户端。</string>
     <string name="home_ready">准备就绪</string>
     <string name="home_ready_detail">游戏会在后台虚拟屏里运行，手机可以照常使用。</string>
     <string name="home_setup">先完成授权</string>
@@ -120,8 +125,8 @@
     <string name="home_launching">正在启动游戏</string>
     <string name="home_launching_detail">大约需要一到两分钟。期间游戏画面会在屏幕上闪现几秒，这时先别碰屏幕，也不要从桌面直接点开游戏，它会自动在后台虚拟屏运行。</string>
     <string name="home_returning_detail">正在等待游戏回到虚拟屏并恢复画面。</string>
-    <string name="home_manual_login_detail">游戏停在了登录界面，需要你在屏幕上完成登录。</string>
-    <string name="home_manual_login_notice">游戏正在等待登录。请在手机屏幕上完成登录；登录不了就先点「停止」，手动打开游戏登录好再重新开始。</string>
+    <string name="home_manual_login_detail">游戏需要登录或安全验证，本次任务无法继续。</string>
+    <string name="home_manual_login_notice">请打开游戏，完成登录或安全验证后再回到小助手重新开始。</string>
     <string name="home_slow_start_notice">等待游戏就绪已超过 3 分钟。如果游戏正在下载更新或校验资源，可继续等待；如果画面一直停在启动界面或出现弹窗，可先点「停止」，手动打开游戏检查。</string>
     <string name="home_slow_start_cloud_notice">等待云·星穹铁道进入游戏已超过 3 分钟。如果画面一直停在启动界面或出现弹窗，可先点「停止」，手动打开云·星穹铁道检查。</string>
     <string name="home_slow_start_display_notice">另外，请确认已关闭省电模式、护眼模式等任何会改变系统分辨率或画面的设置，避免后台识别不到画面。</string>
@@ -129,9 +134,11 @@
     <string name="home_slow_start_oplus_display_notice">OPPO / 一加 / 真我设备还请检查系统「游戏助手 / 游戏空间」对星铁的分辨率、超分、低功耗调节（或将游戏移出游戏空间），以及「显示与亮度 → 屏幕分辨率」是否开启了智能切换。</string>
     <string name="home_slow_start_vivo_display_notice">vivo / iQOO 设备还请检查系统「游戏魔盒」中星铁的超分、游戏画质增强、低功耗/均衡帧率调节，以及系统护眼模式与省电模式。</string>
     <string name="home_slow_start_oplus_notice">OPPO / 一加 / 真我设备若一直停在进入界面点不动，请在开发者选项开启「禁止权限监控」（ColorOS 16.0.7 及以上改名为「禁用系统优化」，找不到时可临时切英文开启）并重启 Shizuku。</string>
-    <string name="home_startup_unresponsive_notice">已多次点按游戏进入界面但仍无响应。可展开上方「游戏画面」确认是否有弹窗或停在标题页；如确认点不动，可先点「停止」按提示排查。</string>
+    <string name="home_startup_unresponsive_notice">已多次点按游戏进入界面但仍无响应，小助手还在尝试。可展开上方「游戏画面」确认是否有弹窗或停在标题页；如确认点不动，可先点「停止」按提示排查。</string>
     <string name="home_startup_unresponsive_miui_notice">小米 / Redmi 设备请确认已在开发者选项中开启「USB 调试（安全设置）」，开启后重启 Shizuku 再试。</string>
     <string name="home_startup_display_degraded_notice">已看到游戏进入界面，但后台画面存在模糊或缩放，无法正常识别「点击进入」。可先点「停止」，彻底退出游戏后台并关闭省电、护眼或游戏助手画面调节后再试。</string>
+    <string name="home_keep_awake_unavailable">无法保持系统唤醒。任务会继续运行，请避免手机自动锁屏。</string>
+    <string name="home_mute_unavailable">未能静音游戏。任务会继续运行，游戏可能会发出声音。</string>
     <string name="home_preflight_power_save_notice">当前手机已开启系统省电模式，可能导致游戏画面缩放或识别失败，建议先在系统设置中关闭省电模式后再运行。</string>
     <string name="home_preflight_color_correction_notice">当前手机已开启无障碍色彩反转或色彩校正，可能影响游戏画面识别，建议先关闭后再运行。</string>
     <string name="home_preflight_battery_optimization_notice">当前小助手仍受系统电池优化限制，切到后台后可能被系统冻结导致启动超时。建议将小助手电池策略设为「无限制」。</string>
@@ -402,11 +409,21 @@
     <string name="guide_start_wireless_reboot">全程不需要电脑。重启手机后，要回到 Shizuku 再点一次「启动」。</string>
     <string name="guide_other_wireless">Android 11 及以上怎么启动</string>
     <string name="guide_other_usb">Android 10 怎么启动</string>
-    <string name="guide_grant_title">允许小助手使用服务</string>
-    <string name="guide_grant_pending">服务运行后再授权</string>
+    <string name="guide_grant_title">在 Shizuku 里允许小助手</string>
+    <string name="guide_grant_pending">Shizuku 运行后再授权</string>
     <string name="guide_grant_done">已授权</string>
     <string name="guide_grant_detail">点下面的按钮，在弹出的窗口里选「始终允许」。</string>
-    <string name="guide_grant_hint">没有弹窗？到所用服务的授权管理中，允许三月七小助手。</string>
+    <string name="guide_grant_manual_link">没有弹窗？改为在 %1$s 里手动授权</string>
+    <string name="guide_grant_denied">你在弹窗里点了「拒绝」。再点一次「授权」，这次选「始终允许」。</string>
+    <string name="guide_grant_not_shown">%1$s 没有弹出授权窗口。小助手本身不缺权限，不用去手机设置里找，在 %1$s 里打开小助手的开关就行。</string>
+    <string name="guide_grant_manual_shizuku">1. 点下面的按钮打开 Shizuku。\n2. 点首页的「已授权 0 个应用」（数字不一定是 0）。\n3. 进入「应用管理」后，点「三月七小助手」那一行，让右边的开关打开。\n4. 回到小助手，这里会自动变成「已授权」。</string>
+    <string name="guide_grant_manual_other">打开 %1$s，在它的授权应用列表里允许「三月七小助手」，再回到这里。</string>
+    <string name="guide_grant_manual_sui">Sui 没有单独的应用：在桌面长按「设置」图标，点「Sui」快捷方式（或在拨号盘输入 *#*#784784#*#*），在里面允许「三月七小助手」，再回到这里。</string>
+    <string name="guide_grant_manual_unknown">在你用的授权服务里允许「三月七小助手」，再回到这里。</string>
+    <string name="guide_grant_open_manager">打开 %1$s 手动授权</string>
+    <string name="guide_grant_retry">再试一次弹窗</string>
+    <string name="guide_grant_not_shown_android17">Shizuku 没有弹出授权窗口。官方 Shizuku 在 Android 17 上的授权列表是空的，没法在里面手动打开开关，请按上面的提示换装内置兼容版。</string>
+    <string name="guide_grant_outdated">这台手机上的 %1$s 版本太旧，小助手用不了（需要 Shizuku 13 或更新的版本）。点下面的「离线安装」装上新版，装好后在 Shizuku 里重新启动服务。提示安装冲突时，先卸载旧版再装。</string>
     <string name="guide_root_check_title">检查并授予 Root 权限</string>
     <string name="guide_root_unchecked">点「检查 Root」确认设备是否已授权。</string>
     <string name="guide_root_denied">在 Root 管理应用（如 Magisk）里允许小助手使用 Root，再检查一次。</string>
@@ -445,7 +462,6 @@
     <string name="status_where_waiting">虚拟屏已创建，正在等游戏启动。</string>
     <string name="status_where_virtual">游戏在后台虚拟屏里，手机屏幕可以照常使用。</string>
     <string name="status_where_virtual_panel_off">游戏在后台虚拟屏里。手机屏幕的面板已关闭，任务结束后自动点亮。</string>
-    <string name="status_where_login">游戏停在登录界面，需要你在手机屏幕上完成登录。</string>
     <string name="status_details">明细</string>
     <string name="status_service">设备端服务</string>
     <string name="service_idle">未启动</string>
@@ -469,10 +485,17 @@
     <string name="game_off">未运行</string>
     <string name="game_starting">启动中</string>
     <string name="game_returning">移回虚拟屏中</string>
+    <string name="game_login_retrying">游戏登录时网络异常，正在自动重试，请稍候。</string>
+    <string name="game_move_retrying">正在重试移回</string>
+    <string name="game_move_retrying_detail">游戏未能回到虚拟屏，小助手正在重试，请先别碰屏幕。</string>
+    <string name="game_move_failed">移回虚拟屏失败</string>
+    <string name="game_move_failed_detail">游戏未能回到虚拟屏。请先结束游戏，再重新运行任务。</string>
     <string name="game_flashing">实体屏闪现中</string>
     <string name="game_flashing_detail">游戏暂时出现在手机屏幕上，移回虚拟屏前请先别碰屏幕。</string>
     <string name="game_ready">已就绪</string>
-    <string name="game_manual_login">等待登录</string>
+    <string name="game_manual_login">需要登录</string>
+    <string name="game_exit_dialog">退出确认</string>
+    <string name="game_manual_action">待处理</string>
     <string name="status_game_nowhere">还不知道游戏在哪块屏幕上</string>
     <string name="status_game_virtual">在后台虚拟屏（显示器 %1$d）</string>
     <string name="status_game_physical">在手机屏幕（显示器 0）</string>
@@ -480,6 +503,8 @@
     <string name="status_panel">手机屏幕</string>
     <string name="status_panel_on">正常显示</string>
     <string name="status_panel_off">面板已关闭</string>
+    <string name="status_panel_fallback">保持亮屏</string>
+    <string name="status_panel_fallback_detail">手机屏幕未能关闭，任务会保持亮屏继续运行。请不要按电源键锁屏。</string>
     <string name="status_panel_on_detail">任务运行时可以照常使用</string>
     <string name="status_panel_off_detail">系统保持唤醒，任务结束后自动点亮</string>
     <string name="timeline_prepare">启动 Python 运行时，加载文字识别模型，启动设备端服务</string>
@@ -665,8 +690,12 @@
     <string name="oplus_permission_monitoring_confirm_checkbox">我已开启「禁止权限监控」（或「禁用系统优化」）并重启了 Shizuku</string>
     <string name="oplus_permission_monitoring_later_button">暂未开启</string>
     <string name="oplus_permission_monitoring_confirm_button">已开启，不再提示</string>
-    <string name="error_login_title">需要你先登录游戏</string>
-    <string name="error_login_advice">1. 在手机上打开游戏，完成登录，进到能操作角色的界面。\n2. 回到小助手重新开始。</string>
+    <string name="error_exit_dialog_title">游戏退出确认未能自动取消</string>
+    <string name="error_exit_dialog_advice">请打开游戏，在退出确认框中选择取消，再回到小助手重新开始。</string>
+    <string name="error_manual_action_title">游戏窗口需要手动处理</string>
+    <string name="error_manual_action_advice">请打开游戏，检查并处理屏幕上的提示，再回到小助手重新开始。</string>
+    <string name="error_login_title">需要登录或安全验证</string>
+    <string name="error_login_advice">1. 在手机上打开游戏，完成登录或安全验证，进到能操作角色的界面。\n2. 回到小助手重新开始。</string>
     <string name="error_locked_title">手机处于锁屏状态</string>
     <string name="error_locked_advice">解锁手机后再开始。运行期间不要锁屏，锁屏后点按到不了游戏。</string>
     <string name="error_asleep_title">手机已经息屏</string>
@@ -742,7 +771,7 @@
     <string name="settings_manual_summary">按手机品牌讲解配对、启动和排错</string>
     <string name="settings_telemetry">匿名使用数据收集</string>
     <string name="settings_telemetry_details">查看说明</string>
-    <string name="settings_telemetry_description">使用随机安装标识统计活跃度，上报 App 版本、Android 版本和 API 级别、厂商、机型及 CPU 架构。任务统计包含任务类型、权限方式、息屏设置、结果及耗时，故障仅记录固定的阶段、错误码和步骤。\n\n关闭后停止收集和发送，并清除待发送的数据。日志和截图只在你上报或分享时发送，关掉这里也能上报。</string>
+    <string name="settings_telemetry_description">使用随机安装标识统计活跃度，上报 App 版本、Android 版本和 API 级别、厂商、机型及 CPU 架构。任务统计包含任务类型、权限方式、息屏设置、结果及耗时，故障仅记录固定的阶段、错误码和步骤；授权窗口没弹出时，另记所用授权服务的名称和版本。\n\n关闭后停止收集和发送，并清除待发送的数据。日志和截图只在你上报或分享时发送，关掉这里也能上报。</string>
 
     <!-- 应用更新 -->
     <string name="update_title">应用更新</string>
@@ -776,8 +805,7 @@
     <string name="update_open_mirror">打开 Mirror酱</string>
     <string name="update_check">检查更新</string>
     <string name="update_checking">正在检查更新…</string>
-    <string name="update_check_failed">检查更新失败，请重试。</string>
-    <string name="update_check_failed_cached">检查更新失败。上次检测到新版本 %1$s。</string>
+    <string name="update_check_failed">检查更新失败，请稍后重试。</string>
     <string name="update_no_android_release">此渠道暂无安卓发布包。</string>
     <string name="update_download_failed">下载失败，可重试或切换下载来源。</string>
     <string name="update_bad_package">安装包校验失败，请重新下载。</string>
@@ -793,6 +821,7 @@
     <string name="update_verifying">正在校验安装包</string>
     <string name="update_cancel_download">取消下载</string>
     <string name="update_cancelling">正在取消…</string>
+    <string name="update_download_cancelled">已取消下载。</string>
     <string name="update_install">安装更新</string>
     <string name="update_ready">安装包已就绪</string>
     <string name="update_install_wait">任务结束后可安装更新。</string>

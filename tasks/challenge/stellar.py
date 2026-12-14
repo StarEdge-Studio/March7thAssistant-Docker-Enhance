@@ -254,7 +254,9 @@ class StellarChallenge:
             if not self._click_ratio(1587 / 1920, 66 / 1080):
                 raise RuntimeError("清空星启编队失败")
         time.sleep(0.5)
-        for number, team in enumerate((self.challenge.team1, self.challenge.team2, self.team3), 1):
+        teams = (self.challenge.team1, self.challenge.team2, self.team3)
+        self.challenge.character_list.begin(*teams)
+        for number, team in enumerate(teams, 1):
             log.info(f"配置星启节点{number}队伍")
             self._click_node_control(number)
             if not auto.find_element("角色列表", "text", max_retries=5,
@@ -298,11 +300,14 @@ class StellarChallenge:
     def _return_after_failure(self):
         if not auto.find_element("失败", "text", crop=(0.3, 0.15, 0.4, 0.3), include=True):
             return False
-        if not auto.click_element("返回", "text", max_retries=5,
-                                  crop=(0.2, 0.75, 0.6, 0.25), include=True):
-            raise RuntimeError("星启挑战失败后未能点击返回按钮，已保留画面")
-        time.sleep(2)
-        log.warning(f"{self.challenge.name}星启挑战失败，已点击返回，结束本次挑战")
+        if self.challenge.name == "混沌回忆":
+            self.challenge.return_to_stage_list(allow_short_return=True)
+        else:
+            if not auto.click_element("返回", "text", max_retries=5,
+                                      crop=(0.2, 0.75, 0.6, 0.25), include=True):
+                raise RuntimeError("星启挑战失败后未能点击返回按钮，已保留画面")
+            time.sleep(2)
+        log.warning(f"{self.challenge.name}星启挑战失败，结束本次挑战")
         self.result = False
         self.challenge.max_level = 0
         return True

@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.view.Display
 import android.os.Handler
@@ -32,7 +33,20 @@ import top.m7a.ui.errorInfo
 import top.m7a.ui.label
 
 enum class ServiceState { IDLE, RECOVERING, STARTING, CONNECTED, CLEANING }
-enum class GameState { OFF, STARTING, FLASHING, RETURNING, READY, MANUAL_LOGIN }
+enum class GameState {
+    OFF, STARTING, FLASHING, RETURNING, RETRYING_MOVE, MOVE_FAILED, READY, MANUAL_LOGIN, EXIT_DIALOG, MANUAL_ACTION;
+
+    internal val needsAction: Boolean
+        get() = this == MANUAL_LOGIN || this == EXIT_DIALOG || this == MANUAL_ACTION
+
+    // 看门狗和收尾返回的通用错误码没有具体原因，不能覆盖本轮已识别的窗口。
+    internal fun withManualAction(event: String): GameState = when (event) {
+        "manual_login" -> MANUAL_LOGIN
+        "manual_exit_dialog" -> EXIT_DIALOG
+        else -> if (needsAction) this else MANUAL_ACTION
+    }
+}
+
 enum class TaskPhase { IDLE, PREPARING, WAITING_FOR_GAME, RUNNING, STOPPING, CLEANING, SUCCEEDED, STOPPED, FAILED }
 /** 云·星穹铁道启动时所在的页面，Python 的 CloudAppStartup 按大厅、排队、进入游戏报来。 */
 enum class CloudStage { LOBBY, QUEUE, GAME }
@@ -47,6 +61,12 @@ data class TaskState(
     val shizukuStopRisk: Boolean = false,
     /** 上一轮是 Shizuku 服务中途停止导致的断开，错误卡据此说明怎么重新启动或换装。 */
     val shizukuStopped: Boolean = false,
+    /** 点「授权」以后的结果：用户点了拒绝，或者授权窗口没弹出来，见 [ShizukuPromptWatch]。 */
+    val shizukuPrompt: ShizukuPrompt = ShizukuPrompt.NONE,
+    /** 授权服务连着，但版本低于 Shizuku API 13，小助手用不了。 */
+    val shizukuOutdated: Boolean = false,
+    /** 手机上用的授权服务（Shizuku、Stellar、Sui 等），权限引导按它写按钮和步骤；已就绪时不读。 */
+    val shizukuApp: ShizukuApp? = null,
     val service: ServiceState = ServiceState.IDLE,
     val displayId: Int? = null,
     val gameDisplayId: Int? = null,
@@ -56,6 +76,10 @@ data class TaskState(
     val phase: TaskPhase = TaskPhase.IDLE,
     val config: TaskConfig = TaskConfig(),
     val panelOff: Boolean = false,
+    /** 仅供界面使用。游戏就绪后才请求关屏，收到设备回报前不能判定关屏失败。 */
+    val panelStateReported: Boolean = false,
+    val keepAwakeUnavailable: Boolean = false,
+    val muteUnavailable: Boolean = false,
     val errorCode: String? = null,
     val summary: String? = null,
     /** 本轮各步骤的结果，开始时按设置生成，保留到下一轮开始。 */
@@ -72,6 +96,7 @@ data class TaskState(
     val waitingForGameSince: Long? = null,
     /** 启动阶段连续多次点按标题界面仍无响应，供首页提前显示排查提示。 */
     val startupInputUnresponsive: Boolean = false,
+    val loginNetworkRetrying: Boolean = false,
     /** 启动阶段检测到标题文字可见但 1:1 模板持续失配（画面缩放或模糊），供首页提前提醒。 */
     val startupDisplayDegraded: Boolean = false,
     /** 仅荣耀设备未确认关闭「智能分辨率」且本轮触发异常时为真，界面据此弹出强确认提示。 */
@@ -196,6 +221,18 @@ class TaskController private constructor(private val context: Context) {
         runCatching { logFile.readRunLog(LOG_LINES).map { it.forDisplay(tracebackFallback) } }.getOrDefault(emptyList())
     })
     private var active: TaskRun? = null
+    private val promptWatch = ShizukuPromptWatch()
+    private val promptMissReported = AtomicBoolean()
+    // 到点看授权窗口有没有弹出来，见 ShizukuPromptWatch。
+    private val promptCheck = Runnable {
+        val waiting = stateData.value.let { it.privilege == Privilege.SHIZUKU && it.permission == PermissionState.NOT_AUTHORIZED }
+        val miss = promptWatch.expired(SystemClock.elapsedRealtime())
+        if (miss != null && waiting) {
+            Log.i("M7AShizuku", "Shizuku permission window did not appear: ${miss.usage}")
+            stateData.update { it.copy(shizukuPrompt = ShizukuPrompt.NOT_SHOWN) }
+            reportPromptMiss(miss)
+        }
+    }
 
     val state: StateFlow<TaskState> = stateData.asStateFlow()
     val logs: StateFlow<List<LogEntry>> = logData.asStateFlow()
@@ -227,16 +264,32 @@ class TaskController private constructor(private val context: Context) {
             active?.shizukuBinderDead()
             refreshPermission()
         }
-        Shizuku.addRequestPermissionResultListener { code, _ ->
+        Shizuku.addRequestPermissionResultListener { code, result ->
             if (code == DeviceAccess.PERMISSION_REQUEST) {
+                main.removeCallbacks(promptCheck)
+                // 用户先点了「没有弹窗？」不再等时，后来的拒绝分不清窗口有没有出来过，不算作服务直接回绝。
+                val waited = promptWatch.pending
+                val prompt = promptWatch.result(result == PackageManager.PERMISSION_GRANTED)
+                stateData.update { it.copy(shizukuPrompt = prompt) }
                 refreshPermission()
                 recover()
+                if (waited && prompt == ShizukuPrompt.NOT_SHOWN) reportPromptMiss(PromptMiss.SILENT_DENIAL)
             }
         }
     }
 
     fun refreshPermission() {
         stateData.update { checkedPermission(it) }
+        stopPromptWatchIfSettled()
+    }
+
+    /** 已经授权、服务断了或改用 Root 时，不再等授权窗口。 */
+    private fun stopPromptWatchIfSettled() {
+        val snapshot = state.value
+        if (snapshot.privilege != Privilege.SHIZUKU || snapshot.permission != PermissionState.NOT_AUTHORIZED) {
+            promptWatch.clear()
+            main.removeCallbacks(promptCheck)
+        }
     }
 
     internal fun appVisibilityChanged(visible: Boolean) {
@@ -270,11 +323,17 @@ class TaskController private constructor(private val context: Context) {
         val manager = if (privilege == Privilege.SHIZUKU && Build.VERSION.SDK_INT >= 37) {
             context.readShizukuManager(SHIZUKU_MANAGER_PACKAGE)
         } else null
+        // 第 3 步「在 Shizuku 里允许小助手」才用得到点「授权」后的结果和版本检查；第 2、3 步的按钮按用的授权服务写名字。
+        val granting = privilege == Privilege.SHIZUKU && permission == PermissionState.NOT_AUTHORIZED
+        val app = if (privilege == Privilege.SHIZUKU && permission != PermissionState.READY) context.shizukuApp() else null
         return state.copy(
             privilege = privilege, permission = permission,
             shizukuAndroid17Warning = needsAndroid17ShizukuWarning(Build.VERSION.SDK_INT, manager, permission),
             officialShizukuOnAndroid17 = officialShizukuOnAndroid17(Build.VERSION.SDK_INT, manager),
             shizukuStopRisk = shizukuStopsOnAndroid17(Build.VERSION.SDK_INT, manager),
+            shizukuPrompt = if (granting) state.shizukuPrompt else ShizukuPrompt.NONE,
+            shizukuOutdated = granting && access.isShizukuOutdated(),
+            shizukuApp = app,
             installedClients = installedClients(),
         )
     }
@@ -291,6 +350,7 @@ class TaskController private constructor(private val context: Context) {
         if (privilege == Privilege.ROOT && !prefs.contains(KEY_ROOT_VERIFIED)) edit.putBoolean(KEY_ROOT_VERIFIED, false)
         edit.apply()
         stateData.update { checkedPermission(it, privilege) }
+        stopPromptWatchIfSettled()
         recover()
         return true
     }
@@ -299,10 +359,53 @@ class TaskController private constructor(private val context: Context) {
         if (state.value.busy) return
         if (state.value.privilege == Privilege.ROOT) {
             checkRootPermission()
-        } else {
-            runCatching { access.requestShizukuPermission() }
-            refreshPermission()
+            return
         }
+        // 先开始等再发请求：Shizuku 直接回绝时，结果紧接着就会送到主线程。
+        promptWatch.requested(SystemClock.elapsedRealtime())
+        main.removeCallbacks(promptCheck)
+        val requested = try {
+            access.requestShizukuPermission()
+        } catch (error: Exception) {
+            Log.w("M7AShizuku", "Shizuku permission request failed", error)
+            null
+        }
+        when (requested) {
+            true -> main.postDelayed(promptCheck, PROMPT_TIMEOUT_MS)
+            // 请求本身就失败了，授权窗口不会出来，直接换成手动授权的步骤。
+            null -> {
+                promptWatch.clear()
+                stateData.update { it.copy(shizukuPrompt = ShizukuPrompt.NOT_SHOWN) }
+                reportPromptMiss(PromptMiss.REQUEST_FAILED)
+            }
+            false -> promptWatch.clear()
+        }
+        refreshPermission()
+    }
+
+    /** 授权窗口没弹出来时记一条使用统计：每次打开 App 最多一次，只报授权服务代号、它的版本和判定依据。 */
+    private fun reportPromptMiss(miss: PromptMiss) {
+        if (!promptMissReported.compareAndSet(false, true)) return
+        val app = state.value.shizukuApp
+        val manager = app?.packageName?.let { runCatching { context.readShizukuManager(it) }.getOrNull() }
+        usage.shizukuPromptMissing(shizukuUsageManager(app, manager), manager?.versionName, miss.usage)
+    }
+
+    /** 界面被别的窗口盖住（暂停或失去焦点）或回到前台，用来判断 Shizuku 的授权窗口有没有弹出来。 */
+    fun foregroundChanged(resumed: Boolean) {
+        if (!resumed) {
+            promptWatch.paused()
+        } else if (promptWatch.resumed(SystemClock.elapsedRealtime())) {
+            main.removeCallbacks(promptCheck)
+            main.postDelayed(promptCheck, PROMPT_RESUME_GRACE_MS)
+        }
+    }
+
+    /** 用户点了「没有弹窗？」：不再等授权窗口，直接显示手动授权的步骤。 */
+    fun showManualGrant() {
+        promptWatch.clear()
+        main.removeCallbacks(promptCheck)
+        stateData.update { it.copy(shizukuPrompt = ShizukuPrompt.NOT_SHOWN) }
     }
 
     private fun checkRootPermission() {
@@ -341,7 +444,9 @@ class TaskController private constructor(private val context: Context) {
         val snapshot = state.value
         if (snapshot.busy || snapshot.permission == PermissionState.CHECKING) return false
         if (snapshot.permission != PermissionState.READY) {
-            usage.preflightError(snapshot.task, snapshot.privilege, "permission_unavailable")
+            // 授权服务版本低于 API 13 时小助手用不了，和没授权、没启动分开统计。
+            val code = if (snapshot.shizukuOutdated) "shizuku_unsupported" else "permission_unavailable"
+            usage.preflightError(snapshot.task, snapshot.privilege, code)
             return false
         }
         val steps = plannedSteps(snapshot.task, snapshot.config, LocalDate.now().dayOfWeek.value)
@@ -365,7 +470,8 @@ class TaskController private constructor(private val context: Context) {
                 phase = TaskPhase.PREPARING, game = GameState.OFF, errorCode = null, summary = null, steps = steps,
                 cleanupUnconfirmed = false, resultTask = null,
                 cloudStage = null, cloudProgress = null, waitingForGameSince = null,
-                startupInputUnresponsive = false, startupDisplayDegraded = false,
+                panelStateReported = false, keepAwakeUnavailable = false, muteUnavailable = false,
+                startupInputUnresponsive = false, startupDisplayDegraded = false, loginNetworkRetrying = false,
                 honorSmartResolutionPrompt = false, oplusPermissionMonitoringPrompt = false,
                 displayScalePrompt = false, displayScaleDetails = null, gameExitDetails = null,
                 shizukuStopped = false,
@@ -540,10 +646,10 @@ class TaskController private constructor(private val context: Context) {
                         service = ServiceState.IDLE,
                         displayId = null,
                         gameDisplayId = null,
-                        panelOff = false,
-                        game = if (result == "manual_action_required") GameState.MANUAL_LOGIN else GameState.OFF,
+                        panelOff = false, panelStateReported = false, keepAwakeUnavailable = false, muteUnavailable = false,
+                        game = if (result == "manual_action_required") it.game.withManualAction(result) else GameState.OFF,
                         waitingForGameSince = null,
-                        startupInputUnresponsive = false,
+                        startupInputUnresponsive = false, loginNetworkRetrying = false,
                         startupDisplayDegraded = false,
                         honorSmartResolutionPrompt = promptHonor,
                         oplusPermissionMonitoringPrompt = promptOplus,
@@ -949,7 +1055,7 @@ class TaskController private constructor(private val context: Context) {
         fun gameEvent(event: String, display: Int) {
             when (event) {
                 "move_back_started" -> movingBack = true
-                "move_back_succeeded", "move_back_failed", "game_exited" -> movingBack = false
+                "move_back_succeeded", "move_back_failed", "move_back_retrying", "game_exited" -> movingBack = false
                 "manual_action_required" -> manualLoginSeen = true
             }
             val location = display.takeIf { it >= 0 }
@@ -957,11 +1063,18 @@ class TaskController private constructor(private val context: Context) {
                 when (event) {
                     "watchdog_started", "sdk_window_shown" -> if (location != null) it.withGameDisplay(location) else it
                     "task_display_changed" -> it.withGameDisplay(location)
+                    "keep_awake_unavailable" -> it.copy(keepAwakeUnavailable = true)
+                    "mute_unavailable" -> it.copy(muteUnavailable = true)
+                    "login_network_retrying" -> it.copy(loginNetworkRetrying = true)
+                    "move_back_retrying" -> it.copy(game = GameState.RETRYING_MOVE)
+                    "move_back_failed" -> it.copy(game = GameState.MOVE_FAILED)
                     "move_back_succeeded" -> it.copy(
                         game = if (it.phase == TaskPhase.RUNNING) GameState.READY else GameState.STARTING,
                         gameDisplayId = it.displayId
                     )
-                    "manual_action_required" -> it.copy(game = GameState.MANUAL_LOGIN, gameDisplayId = location ?: it.gameDisplayId)
+                    "manual_action_required", "manual_login", "manual_exit_dialog" -> it.copy(
+                        game = it.game.withManualAction(event), gameDisplayId = location ?: it.gameDisplayId,
+                    )
                     "game_exited" -> it.copy(game = GameState.OFF, gameDisplayId = null)
                     else -> it
                 }
@@ -971,7 +1084,7 @@ class TaskController private constructor(private val context: Context) {
         private fun TaskState.withGameDisplay(location: Int?) = copy(
             gameDisplayId = location,
             game = when {
-                game == GameState.MANUAL_LOGIN -> game
+                game.needsAction -> game
                 location == null -> GameState.OFF
                 location == Display.DEFAULT_DISPLAY && displayId != null && location != displayId -> GameState.FLASHING
                 location != displayId || movingBack -> GameState.RETURNING
@@ -1037,14 +1150,14 @@ class TaskController private constructor(private val context: Context) {
                     game = GameState.READY, gameDisplayId = it.displayId,
                     phase = if (isCancelled()) it.phase else TaskPhase.RUNNING,
                     waitingForGameSince = null,
-                    startupInputUnresponsive = false,
+                    startupInputUnresponsive = false, loginNetworkRetrying = false,
                     startupDisplayDegraded = false,
                 )
             }
         }
 
         fun panelChanged(off: Boolean) {
-            stateData.update { it.copy(panelOff = off) }
+            stateData.update { it.copy(panelOff = off, panelStateReported = true) }
         }
 
         fun cleaning() {
@@ -1056,6 +1169,7 @@ class TaskController private constructor(private val context: Context) {
                 it.copy(
                     service = ServiceState.CLEANING, phase = TaskPhase.CLEANING,
                     waitingForGameSince = null, startupInputUnresponsive = false, startupDisplayDegraded = false,
+                    loginNetworkRetrying = false,
                 )
             }
         }

@@ -1947,8 +1947,8 @@ msgid "当前是最新版本(＾∀＾●)"
 msgstr "目前是最新版本(＾∀＾●)"
 
 #: app/tools/check_update.py:285
-msgid "检测更新失败(╥╯﹏╰╥)"
-msgstr "檢查更新失敗(╥╯﹏╰╥)"
+msgid "检查更新失败，请稍后重试。"
+msgstr "檢查更新失敗，請稍後再試。"
 
 #: app/tools/check_update.py:301
 msgid "正在检测更新"
@@ -4808,6 +4808,18 @@ msgstr "更新日誌會顯示在這裏"
 msgid "请勿关闭此窗口，更新完成后会自动启动新版本"
 msgstr "請勿關閉此窗口，更新完成後會自動啓動新版本"
 
+#: module/update/helper_app.py:557
+msgid "Mirror酱 暂不可用，已改用 GitHub 下载"
+msgstr "Mirror醬 暫時無法使用，已改用 GitHub 下載"
+
+#: module/update/downloader.py:50
+msgid "下载中断，正在自动重试…"
+msgstr "下載中斷，正在自動重試…"
+
+#: module/update/downloader.py:51
+msgid "正在改用备用方式下载更新包…"
+msgstr "正在改用備用方式下載更新套件…"
+
 #: module/update/update_engine.py:263
 msgid "正在下载更新包..."
 msgstr "正在下載更新包..."
@@ -5985,7 +5997,11 @@ msgstr "遊戲內記錄"
 msgid "下次：{time}"
 msgstr "下次：{time}"
 
-#: module/update/version_check.py:331
+#: module/update/version_check.py:381 module/update/version_check.py:487
+msgid "更新接口未返回有效版本信息"
+msgstr "更新介面未傳回有效的版本資訊"
+
+#: module/update/version_check.py:380 module/update/version_check.py:487
 msgid "更新接口未返回有效版本信息，请稍后重试"
 msgstr "更新介面未傳回有效的版本資訊，請稍後再試"
 
@@ -7005,6 +7021,46 @@ msgstr "1280×720，display {display}"
 #: app/card/adb_setting_cards.py:600
 msgid "停在登录界面，等待手动登录"
 msgstr "停在登入介面，等待手動登入"
+
+#: app/run_interface.py:60
+msgid "游戏登录时网络异常，正在自动重试，请稍候。"
+msgstr "遊戲登入時網路異常，正在自動重試，請稍候。"
+
+#: app/card/adb_setting_cards.py:654
+msgid "本次任务无法显示实时设备状态"
+msgstr "本次任務無法顯示即時裝置狀態"
+
+#: app/card/adb_setting_cards.py:655
+msgid "不影响任务运行，可在运行页查看进度。"
+msgstr "不影響任務執行，可在執行頁查看進度。"
+
+#: app/card/adb_setting_cards.py:704
+msgid "游戏退出确认未能自动取消"
+msgstr "遊戲退出確認未能自動取消"
+
+#: app/card/adb_setting_cards.py:706
+msgid "需要登录或安全验证"
+msgstr "需要登入或安全驗證"
+
+#: app/card/adb_setting_cards.py:708
+msgid "游戏窗口需要手动处理"
+msgstr "遊戲視窗需要手動處理"
+
+#: app/tools/adb_service.py:298
+msgid "请在游戏退出确认框中选择取消，然后重新运行任务。"
+msgstr "請在遊戲退出確認視窗中選擇取消，然後重新執行任務。"
+
+#: app/tools/adb_service.py:300
+msgid "请在手机或模拟器上完成登录或安全验证，然后重新运行任务。"
+msgstr "請在手機或模擬器上完成登入或安全驗證，然後重新執行任務。"
+
+#: app/tools/adb_service.py:301
+msgid "请打开游戏，检查并处理屏幕上的提示，然后重新运行任务。"
+msgstr "請開啟遊戲，檢查並處理畫面上的提示，然後重新執行任務。"
+
+#: app/card/adb_setting_cards.py:713
+msgid "游戏未能移回目标屏幕，正在重试"
+msgstr "遊戲未能移回目標螢幕，正在重試"
 
 #: app/card/adb_setting_cards.py:604
 msgid "在模拟器的其他窗口，正在移回"

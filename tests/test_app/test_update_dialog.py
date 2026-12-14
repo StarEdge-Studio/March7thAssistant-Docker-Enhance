@@ -53,6 +53,95 @@ def _build_dialog(qapp, content, size=(952, 635)):
     return dlg, parent
 
 
+@pytest.fixture
+def updater(qapp, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+    from module.update import update_window
+
+    monkeypatch.setattr(update_window.UpdatePrepareWorker, "start", lambda worker: None)
+    monkeypatch.setattr(update_window, "in_desktop_twin", lambda: False)
+    parent = QWidget()
+    parent.resize(952, 635)
+    parent.show()
+    window = update_window.UpdaterWindow(parent, None, None)
+    yield window
+    parent.deleteLater()
+
+
+def test_failed_download_after_automatic_recovery_is_an_error_even_with_retry_button(updater):
+    from module.update.downloader import DownloadRecovery
+
+    for recovery in (DownloadRecovery.RETRY, DownloadRecovery.FALLBACK):
+        updater.worker.recoveryStarted.emit(recovery)
+        assert updater.status.iconWidget._icon.mark == "triangle"
+    updater.worker.failed.emit("offline")
+    assert updater.status.iconWidget._icon.mark == "alert"
+    assert updater.retry_button.isEnabled()
+
+
+def test_download_recovery_and_cancellation(updater):
+    from module.update.downloader import DownloadRecovery
+    from module.update.update_engine import UpdateProgress, UpdateStage
+    from qfluentwidgets import InfoBarIcon
+
+    icon = updater.status.iconWidget
+    assert icon._icon == InfoBarIcon.INFORMATION
+    updater.worker.recoveryStarted.emit(DownloadRecovery.RETRY)
+    assert icon._icon.mark == "triangle"
+    updater._send_to_background()
+    tooltip = updater.background_tooltip
+    assert tooltip.notice_icon._icon.mark == "triangle"
+    updater.worker.progressChanged.emit(UpdateProgress(UpdateStage.DOWNLOAD, "progress", 1, 2))
+    assert icon._icon == InfoBarIcon.INFORMATION
+    assert tooltip.rotateTimer.isActive() and tooltip.notice_icon.isHidden()
+    updater.worker.recoveryStarted.emit(DownloadRecovery.FALLBACK)
+    assert tooltip.notice_icon._icon.mark == "triangle"
+    assert not tooltip.rotateTimer.isActive()
+    tooltip.clicked.emit()
+    updater.close_button.click()
+    cancelling = updater.status.textLabel.text()
+    updater.worker.recoveryStarted.emit(DownloadRecovery.RETRY)
+    updater.worker.progressChanged.emit(UpdateProgress(UpdateStage.DOWNLOAD, "late progress", 2, 2))
+    assert updater.status.textLabel.text() == cancelling
+    assert icon._icon == InfoBarIcon.INFORMATION
+    updater.worker.cancelled.emit()
+    assert icon._icon == InfoBarIcon.INFORMATION
+    assert updater.retry_button.isEnabled()
+    updater.retry_button.click()
+    updater.worker.failed.emit("failed")
+    assert icon._icon.mark == "alert"
+    updater.retry_button.click()
+    assert icon._icon == InfoBarIcon.INFORMATION
+    updater.worker.noUpdate.emit("latest")
+    assert icon._icon == InfoBarIcon.SUCCESS
+
+
+def test_background_ready_keeps_install_action_and_distinguishes_launch_failure(updater, monkeypatch):
+    from unittest.mock import Mock
+    from qfluentwidgets import InfoBarIcon
+    from module.update import update_window
+
+    launch = Mock(side_effect=OSError("unavailable"))
+    monkeypatch.setattr(updater, "_launch_helper", launch)
+    updater._send_to_background()
+    updater.worker.prepared.emit("test.zip", "test")
+    tooltip = updater.background_tooltip
+    assert tooltip.notice_icon._icon == InfoBarIcon.SUCCESS
+    assert not tooltip.rotateTimer.isActive()
+    assert not tooltip.notice_icon.isHidden()
+    tooltip.clicked.emit()
+    assert updater.install_button.isEnabled()
+    monkeypatch.setattr(update_window, "in_desktop_twin", lambda: True)
+    updater.install_button.click()
+    assert updater.status.iconWidget._icon.mark == "triangle"
+    launch.assert_not_called()
+    monkeypatch.setattr(update_window, "in_desktop_twin", lambda: False)
+    updater.install_button.click()
+    launch.assert_called_once()
+    assert updater.status.iconWidget._icon.mark == "alert"
+    assert updater.retry_button.isEnabled()
+
+
 class TestUpdateDialogLayout:
 
     @pytest.mark.parametrize("size", [(952, 635), (1280, 640)])
@@ -133,8 +222,10 @@ class TestUpdateDialogScrollBackground:
             # 滚动区之外的面板底色（按钮区上方）
             p_panel = QPoint(dlg.widget.x() + dlg.widget.width() // 2,
                              dlg.widget.y() + dlg.buttonGroup.y() - 12)
-            c_scroll = img.pixelColor(p_scroll)
-            c_panel = img.pixelColor(p_panel)
+            # mapTo 返回逻辑坐标，抓图的 pixelColor 使用物理像素。
+            ratio = img.devicePixelRatio()
+            c_scroll = img.pixelColor(p_scroll * ratio)
+            c_panel = img.pixelColor(p_panel * ratio)
             delta = max(abs(c_scroll.red() - c_panel.red()),
                         abs(c_scroll.green() - c_panel.green()),
                         abs(c_scroll.blue() - c_panel.blue()))
@@ -150,6 +241,34 @@ class TestUpdateDialogScrollBackground:
 
 
 class TestUpdateDialogHistory:
+    def test_partial_history_warns_without_displacing_channel_buttons(self, qapp, monkeypatch, compiled_locales):
+        import gettext
+        from PySide6.QtWidgets import QWidget
+        from app.card import messagebox_custom
+        from module.update.changelog import UpdateNotes, VersionNote
+
+        catalog = gettext.translation("march7th", compiled_locales, languages=["en_US"])
+        monkeypatch.setattr(messagebox_custom, "tr", catalog.gettext)
+        parent = QWidget()
+        parent.resize(952, 635)
+        parent.show()
+        dlg = messagebox_custom.MessageBoxUpdate("Update", SHORT_CHANGELOG, parent)
+        try:
+            dlg.prepareHistory("v1.0", "v3.0", "latest")
+            dlg.showMirrorMismatch()
+            dlg.show()
+            dlg.setHistory(UpdateNotes((VersionNote("v3.0", "latest"),), partial=True))
+            _pump(qapp, 0.3)
+            assert dlg.historyStatus.iconWidget._icon.mark == "triangle"
+            assert dlg.rect().contains(dlg.widget.geometry())
+            label = dlg.mirrorchyanUpdateCard.contentLabel
+            assert label.width() >= label.sizeHint().width()
+            assert label.height() >= label.sizeHint().height()
+            assert dlg.githubUpdateCard.button.isEnabled()
+        finally:
+            dlg.deleteLater()
+            parent.deleteLater()
+
     def test_history_appends_without_moving_controls_or_scroll(self, qapp):
         from module.update.changelog import UpdateNotes, VersionNote
         from app.card.messagebox_custom import MessageBoxUpdate
@@ -242,6 +361,81 @@ class TestUpdateDialogHistory:
         _pump(qapp, 0.2)
         dlg.deleteLater()
         parent.deleteLater()
+
+    def test_update_dialog_renders_extended_markdown_with_theme_styles(self, qapp):
+        from module.update.changelog import UpdateNotes, VersionNote
+        from app.card.messagebox_custom import MessageBoxUpdate
+        from PySide6.QtWidgets import QWidget
+
+        parent = QWidget()
+        parent.resize(952, 635)
+        parent.show()
+        dlg = MessageBoxUpdate('发现新版本', '', parent)
+        note = (
+            "使用 **v2026.12.5 ～ v2026.12.7**，详见 https://m7a.top/docs/。\n\n"
+            "***\n\n"
+            "### 升级步骤\n\n"
+            "1. 打开目录并双击 `March7th Updater.exe`\n"
+            "2. ~~旧方法~~ 已废弃，勿点 [危险链接](javascript:alert(1))\n\n"
+            "> **提示：** 不要删除 `userdata`\n\n"
+            "```bash\n"
+            "m7a --report\n"
+            "```\n\n"
+            "| 平台 | 支持 |\n"
+            "| --- | --- |\n"
+            "| 桌面端 | 是 |\n"
+        )
+        try:
+            dlg.prepareHistory('v2026.12.8', 'v2026.12.12', note)
+            dlg.setHistory(UpdateNotes((VersionNote('v2026.12.12', note),)))
+            html_text = dlg.contentLabel.text()
+            assert '<h2 class="version-first">v2026.12.12</h2>' in html_text
+            assert '<strong>v2026.12.5 ～ v2026.12.7</strong>' in html_text
+            assert '<a href="https://m7a.top/docs/">https://m7a.top/docs/</a>' in html_text
+            assert '<h3>升级步骤</h3>' in html_text
+            assert '<ol>' in html_text and '<code>March7th Updater.exe</code>' in html_text
+            assert '<del>旧方法</del>' in html_text
+            assert 'javascript:' not in html_text
+            assert '<pre style=' in html_text and 'm7a --report' in html_text
+            assert 'class="md-table"' in html_text and 'class="md-th"' in html_text
+        finally:
+            dlg.deleteLater()
+            parent.deleteLater()
+
+    def test_update_dialog_renders_gfm_alerts_as_notice_cards_without_ghosts(self, qapp):
+        from module.update.changelog import UpdateNotes, VersionNote
+        from app.card.messagebox_custom import MessageBoxUpdate, UpdateAlertCard
+        from PySide6.QtWidgets import QWidget
+
+        parent = QWidget()
+        parent.resize(1320, 758)
+        parent.show()
+        dlg = MessageBoxUpdate('发现新版本', '', parent)
+        note = (
+            "> [!WARNING]\n"
+            "> 使用 **v2026.12.5 ～ v2026.12.7** 的用户请参阅 [处理办法](https://m7a.top/docs/#/assets/docs/UpdateBlocked)。\n\n"
+            "> [!TIP]\n"
+            "> 支持 Mirror酱 增量更新。\n\n"
+            "> 普通引用保持原样。\n"
+        )
+        try:
+            dlg.prepareHistory('v2026.12.7', 'v2026.12.12', note)
+            dlg.setHistory(UpdateNotes((VersionNote('v2026.12.12', note),)))
+            dlg.show()
+            _pump(qapp, 0.3)
+
+            assert dlg._notesBlocksHost.isVisible()
+            assert not dlg.contentLabel.isVisible()
+            cards = dlg._notesBlocksHost.findChildren(UpdateAlertCard)
+            assert [c.alertKind for c in cards] == ['warning', 'tip']
+            assert '旧版本' not in cards[0].textLabel.text()
+            assert 'https://m7a.top/docs/#/assets/docs/UpdateBlocked' in cards[0].textLabel.text()
+            # 重建后不应残留未脱离父控件的幽灵子控件
+            live_children = [w for w in dlg._notesBlocksHost.children() if isinstance(w, QWidget)]
+            assert all(dlg._notesBlocksLayout.indexOf(w) != -1 for w in live_children)
+        finally:
+            dlg.deleteLater()
+            parent.deleteLater()
 
     @pytest.mark.parametrize("deep", [False, True])
     def test_launch_helper_uses_runtime_path(self, qapp, tmp_path, monkeypatch, deep):
