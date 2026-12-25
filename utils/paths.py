@@ -349,7 +349,7 @@ def characters_path(*, partial=False):
 
 
 def logs_dir():
-    return str(layout().path("logs"))
+    return os.getenv("M7A_LOG_DIR") or str(layout().path("logs"))
 
 
 def runs_dir():

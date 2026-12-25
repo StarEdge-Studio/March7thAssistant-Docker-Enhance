@@ -28,6 +28,7 @@ from module.notification.pushdeer import PushDeerNotifier
 from module.notification.pushplus import PushPlusNotifier
 from module.notification.qmsg import QmsgNotifier
 from module.notification.qqbot import QqBotNotifier
+from module.notification.pushchanqq import PushChanQqNotifier
 
 
 class _UnconfiguredChannel:
@@ -64,6 +65,7 @@ class NotifierFactory:
         "pushplus": PushPlusNotifier,
         "qmsg": QmsgNotifier,
         "qqbot": QqBotNotifier,
+        "pushchanqq": PushChanQqNotifier,
     }
     if sys.platform == 'win32':
         # 保留渠道 ID，已有 notify_winotify_enable 配置及投递记录继续生效。

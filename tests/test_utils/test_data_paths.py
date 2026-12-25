@@ -43,7 +43,7 @@ def test_docker_mounts_match_the_runtime_paths():
     from ruamel.yaml import YAML
     compose = YAML(typ='safe').load(ROOT / 'docker-compose.yml')
     volumes = compose['services']['march7thassistant']['volumes']
-    assert volumes == ['./userdata:/m7a/userdata']
+    assert volumes == ['./data:/m7a/webui/data', './logs:/m7a/logs']
 
 
 def test_workflow_metadata_stays_absolute_after_chdir(tmp_path, monkeypatch):
@@ -72,6 +72,7 @@ EXCLUDED_TREES = {
     'docs': 'Documentation, including literal paths for users.',
     'website': 'Public documentation website.',
     'assets': 'Shipped data, sample configuration and vendored installation scripts.',
+    'webui': 'Docker service with its own mounted account and log directories, tested in webui/tests.',
     'Android': 'Independent Android application with its own storage.',
     '3rdparty': 'External tools own their private file formats and locations.',
     'config': 'Workflow files created at runtime.',
